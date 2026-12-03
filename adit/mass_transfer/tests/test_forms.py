@@ -2,12 +2,13 @@ import json
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
-from adit_radis_shared.common.utils.testing_helpers import add_user_to_group
+from adit_radis_shared.common.utils.testing_helpers import add_permission, add_user_to_group
 
 from adit.core.factories import DicomFolderFactory, DicomServerFactory
 from adit.core.utils.auth_utils import grant_access
 
 from ..forms import MassTransferJobForm
+from ..models import MassTransferJob
 
 
 @pytest.fixture
@@ -31,12 +32,78 @@ def _make_form(form_env, **overrides):
         "start_date": "2024-01-01",
         "end_date": "2024-01-03",
         "partition_granularity": "daily",
-        "pseudonymize": False,
+        "pseudonymize": True,
         "pseudonym_salt": "",
         "filters_json": json.dumps([{"modality": "CT"}]),
     }
     data.update(overrides)
     return MassTransferJobForm(data=data, user=form_env["user"])
+
+
+# --- can_transfer_unpseudonymized ---
+
+
+@pytest.mark.django_db
+def test_pseudonymize_disabled_without_unpseudonymized_permission(form_env):
+    form = MassTransferJobForm(user=form_env["user"])
+
+    assert form.fields["pseudonymize"].disabled is True
+    assert form["pseudonymize"].value() is True
+
+
+@pytest.mark.django_db
+def test_pseudonymize_enabled_with_unpseudonymized_permission(form_env):
+    add_permission(form_env["user"], MassTransferJob, "can_transfer_unpseudonymized")
+
+    form = MassTransferJobForm(user=form_env["user"])
+
+    assert form.fields["pseudonymize"].disabled is False
+
+
+@pytest.mark.django_db
+def test_unpseudonymized_post_without_permission_stays_pseudonymized(form_env):
+    """A crafted POST cannot switch pseudonymization off: the disabled field
+    ignores the submitted value."""
+    form = _make_form(form_env, pseudonymize=False, pseudonym_salt="my-salt")
+
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["pseudonymize"] is True
+    assert form.cleaned_data["pseudonym_salt"] == "my-salt"
+    job = form.save(commit=False)
+    assert job.pseudonymize is True
+
+
+@pytest.mark.django_db
+def test_unpseudonymized_post_without_permission_and_unticked_initial_is_rejected(form_env):
+    form = MassTransferJobForm(
+        data={
+            "source": form_env["source"].pk,
+            "destination": form_env["destination"].pk,
+            "start_date": "2024-01-01",
+            "end_date": "2024-01-03",
+            "partition_granularity": "daily",
+            "pseudonym_salt": "",
+            "filters_json": json.dumps([{"modality": "CT"}]),
+        },
+        initial={"pseudonymize": False},
+        user=form_env["user"],
+    )
+
+    assert not form.is_valid()
+    assert form.errors["pseudonymize"] == ["You are only allowed to transfer pseudonymized."]
+
+
+@pytest.mark.django_db
+def test_unpseudonymized_post_with_permission_is_accepted(form_env):
+    add_permission(form_env["user"], MassTransferJob, "can_transfer_unpseudonymized")
+
+    form = _make_form(form_env, pseudonymize=False, pseudonym_salt="my-salt")
+
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["pseudonymize"] is False
+    assert form.cleaned_data["pseudonym_salt"] == ""
+    job = form.save(commit=False)
+    assert job.pseudonymize is False
 
 
 @pytest.mark.django_db
@@ -47,6 +114,7 @@ def test_clean_clears_salt_when_pseudonymize_unchecked():
     destination = DicomFolderFactory.create()
     group = GroupFactory.create()
     add_user_to_group(user, group)
+    add_permission(group, MassTransferJob, "can_transfer_unpseudonymized")
     grant_access(group, source, source=True)
     grant_access(group, destination, destination=True)
 
@@ -142,7 +210,7 @@ def test_clean_destination_accepts_server():
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
+            "pseudonymize": True,
             "pseudonym_salt": "",
             "filters_json": json.dumps([{"modality": "CT"}]),
         },
@@ -169,7 +237,7 @@ def test_clean_destination_accepts_folder():
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
+            "pseudonymize": True,
             "pseudonym_salt": "",
             "filters_json": json.dumps([{"modality": "CT"}]),
         },
@@ -196,7 +264,7 @@ def test_clean_clears_nifti_with_server_destination():
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
+            "pseudonymize": True,
             "pseudonym_salt": "",
             "convert_to_nifti": True,
             "filters_json": json.dumps([{"modality": "CT"}]),
@@ -225,7 +293,7 @@ def test_clean_allows_nifti_with_folder_destination():
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
+            "pseudonymize": True,
             "pseudonym_salt": "",
             "convert_to_nifti": True,
             "filters_json": json.dumps([{"modality": "CT"}]),
@@ -359,7 +427,7 @@ def test_clean_source_rejects_folder():
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
+            "pseudonymize": True,
             "pseudonym_salt": "",
             "filters_json": json.dumps([{"modality": "CT"}]),
         },
@@ -422,7 +490,7 @@ def test_clean_source_rejects_unauthorized_server():
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
+            "pseudonymize": True,
             "pseudonym_salt": "",
             "filters_json": json.dumps([{"modality": "CT"}]),
         },

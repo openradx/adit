@@ -77,6 +77,7 @@ ADIT uses a group-based permission system:
      - `selective_transfer | selective transfer job | Can transfer unpseudonymized`
      - `batch_transfer | batch transfer job | Can process urgently`
      - `batch_transfer | batch transfer job | Can transfer unpseudonymized`
+     - `mass_transfer | mass transfer job | Can transfer unpseudonymized`
      - Plus other ADIT-specific permissions for viewing/adding jobs
    - Move them to **Chosen permissions**
 

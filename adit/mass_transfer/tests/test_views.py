@@ -214,8 +214,8 @@ def test_create_post_creates_job_and_tasks(client: Client, settings_no_toolbar):
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
-            "pseudonym_salt": "",
+            "pseudonymize": True,
+            "pseudonym_salt": "my-salt",
             "filters_json": json.dumps([{"modality": "CT"}]),
         },
     )
@@ -230,7 +230,74 @@ def test_create_post_creates_job_and_tasks(client: Client, settings_no_toolbar):
     assert tasks.count() == 3
     assert {t.source_id for t in tasks} == {source.pk}
     assert {t.destination_id for t in tasks} == {destination.pk}
+    assert job.pseudonymize is True
+    assert job.pseudonym_salt == "my-salt"
     # START_MASS_TRANSFER_UNVERIFIED is True -> job is verified/queued.
+    assert job.status == DicomJob.Status.PENDING
+
+
+def _setup_creator(*, can_transfer_unpseudonymized: bool):
+    user = UserFactory.create(is_active=True)
+    group = GroupFactory.create()
+    add_user_to_group(user, group)
+    add_permission(user, "mass_transfer", "add_masstransferjob")
+    if can_transfer_unpseudonymized:
+        add_permission(user, "mass_transfer", "can_transfer_unpseudonymized")
+
+    source = DicomServerFactory.create()
+    destination = DicomFolderFactory.create()
+    grant_access(group, source, source=True)
+    grant_access(group, destination, destination=True)
+    return user, source, destination
+
+
+def _post_unticked_pseudonymize(client: Client, source, destination):
+    # A browser leaves an unticked checkbox out of the POST data.
+    return client.post(
+        reverse("mass_transfer_job_create"),
+        data={
+            "source": source.pk,
+            "destination": destination.pk,
+            "start_date": "2024-01-01",
+            "end_date": "2024-01-03",
+            "partition_granularity": "daily",
+            "pseudonym_salt": "my-salt",
+            "filters_json": json.dumps([{"modality": "CT"}]),
+        },
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_create_post_unpseudonymized_without_permission_creates_pseudonymized_job(
+    client: Client, settings_no_toolbar
+):
+    """Without `can_transfer_unpseudonymized` an unticked Pseudonymize checkbox
+    must not lead to an unpseudonymized job."""
+    user, source, destination = _setup_creator(can_transfer_unpseudonymized=False)
+    client.force_login(user)
+
+    response = _post_unticked_pseudonymize(client, source, destination)
+
+    assert response.status_code == 302, getattr(response, "context", None)
+    assert not MassTransferJob.objects.filter(pseudonymize=False).exists()
+    job = MassTransferJob.objects.get()
+    assert job.pseudonymize is True
+    assert job.pseudonym_salt == "my-salt"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_create_post_unpseudonymized_with_permission_creates_unpseudonymized_job(
+    client: Client, settings_no_toolbar
+):
+    user, source, destination = _setup_creator(can_transfer_unpseudonymized=True)
+    client.force_login(user)
+
+    response = _post_unticked_pseudonymize(client, source, destination)
+
+    assert response.status_code == 302, getattr(response, "context", None)
+    job = MassTransferJob.objects.get()
+    assert job.pseudonymize is False
+    assert job.pseudonym_salt == ""
     assert job.status == DicomJob.Status.PENDING
 
 
