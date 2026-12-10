@@ -15,9 +15,10 @@
       "allowedVersions": "<=17"
     },
     {
-      "matchManagers": ["dockerfile", "pyenv"],
-      "matchPackageNames": ["python"],
-      "allowedVersions": "<=3.13"
+      "description": "Python version upgrades are done deliberately (e.g. psycopg-binary wheels lag new releases); this covers the Dockerfile, .python-version and the devcontainer image",
+      "matchPackageNames": ["python", "mcr.microsoft.com/devcontainers/python"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
     },
     {
       "matchManagers": ["pep621"],
