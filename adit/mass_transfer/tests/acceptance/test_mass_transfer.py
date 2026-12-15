@@ -119,6 +119,10 @@ def test_pseudonymized_mass_transfer_to_server(
     grant_access(group, orthancs[1], destination=True)
 
     page.goto(live_server.url + "/mass-transfer/jobs/new/")
+    # Without can_transfer_unpseudonymized pseudonymization can't be switched off.
+    expect(page.get_by_label("Pseudonymize")).to_be_checked()
+    expect(page.get_by_label("Pseudonymize")).to_be_disabled()
+    expect(page.get_by_label("Pseudonym salt")).to_be_visible()
     _fill_mass_transfer_form(page, pseudonymize=True)
 
     _run_mass_transfer_workers()

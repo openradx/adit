@@ -185,6 +185,14 @@ class MassTransferJobForm(forms.ModelForm):
         self.fields["partition_granularity"].widget.attrs["@change"] = "onGranularityChange($event)"
 
         self.fields["pseudonymize"].widget.attrs["x-model"] = "pseudonymize"
+        self.can_transfer_unpseudonymized = self.user.has_perm(
+            "mass_transfer.can_transfer_unpseudonymized"
+        )
+        if not self.can_transfer_unpseudonymized:
+            # A disabled field ignores the submitted value and keeps its initial one.
+            pseudonymize_field = self.fields["pseudonymize"]
+            pseudonymize_field.disabled = True
+            pseudonymize_field.help_text = "You are only allowed to transfer pseudonymized."
 
         self.fields["send_finished_mail"].widget.attrs["@change"] = (
             "onSendFinishedMailChange($event)"
@@ -261,6 +269,12 @@ class MassTransferJobForm(forms.ModelForm):
         if not destination.is_accessible_by_user(self.user, "destination"):
             raise ValidationError("You do not have access to this destination.")
         return destination
+
+    def clean_pseudonymize(self):
+        pseudonymize: bool = self.cleaned_data["pseudonymize"]
+        if not pseudonymize and not self.can_transfer_unpseudonymized:
+            raise ValidationError("You are only allowed to transfer pseudonymized.")
+        return pseudonymize
 
     def clean(self):
         cleaned = super().clean()
