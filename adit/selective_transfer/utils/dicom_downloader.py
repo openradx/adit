@@ -32,7 +32,8 @@ class DicomDownloader:
     def __init__(self, server_id: str):
         self.server_id = server_id
         self.manipulator = DicomManipulator()
-        self.queue = asyncio.Queue[Dataset | None](maxsize=1000)
+        # Must be unbounded, as put_nowait would drop images when the queue is full
+        self.queue = asyncio.Queue[Dataset | None]()
         self._first_put_lock = threading.Lock()
         self._has_put_once = False
         self._producer_checked_event = asyncio.Event()

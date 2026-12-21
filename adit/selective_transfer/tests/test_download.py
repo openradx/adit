@@ -1,4 +1,10 @@
+import asyncio
+import threading
+from datetime import date, time
 from functools import partial
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
@@ -10,6 +16,8 @@ from asgiref.sync import async_to_sync
 from django.db import close_old_connections, connections
 from django.test.client import AsyncRequestFactory
 from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian
 from pytest_mock import MockerFixture
 from rest_framework.exceptions import NotFound
 
@@ -27,6 +35,21 @@ def _series(series_uid: str, modality: str) -> ResultDataset:
     ds.SeriesNumber = 1
     ds.Modality = modality
     return ResultDataset(ds)
+
+
+def _image(instance_number: int) -> Dataset:
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.SOPClassUID = CTImageStorage
+    ds.SOPInstanceUID = f"1.2.3.4.{instance_number}"
+    ds.StudyInstanceUID = "1.2.3"
+    ds.SeriesInstanceUID = "1.2.3.4"
+    ds.SeriesNumber = 1
+    ds.SeriesDescription = "Test"
+    ds.Modality = "CT"
+    ds.PatientID = "1001"
+    return ds
 
 
 @pytest.fixture
@@ -195,3 +218,44 @@ def test_fetch_put_study_fetches_whole_study_without_pseudonym(
     operator_mock.fetch_study.assert_called_once()
     operator_mock.find_series.assert_not_called()
     operator_mock.fetch_series.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_download_contains_all_images_when_fetching_is_faster_than_zipping(
+    mocker: MockerFixture,
+):
+    image_count = 1500
+    all_fetched = threading.Event()
+
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, image_count + 1):
+            callback(_image(i))
+        all_fetched.set()
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+
+    downloader = DicomDownloader(server_id="1")
+    stream = downloader.download_study(
+        user=mocker.MagicMock(),
+        patient_id="1001",
+        study_uid="1.2.3",
+        study_params={
+            "pseudonym": "",
+            "trial_protocol_id": "",
+            "trial_protocol_name": "",
+            "study_date": date(2024, 1, 1),
+            "study_time": time(1, 2, 3),
+            "study_modalities": ["CT"],
+        },
+        download_folder=Path("download"),
+    )
+    # Zipping only starts with wait_until_ready, so all images are waiting in the queue by then
+    assert await asyncio.to_thread(all_fetched.wait, 30)
+    await downloader.wait_until_ready()
+    content = b"".join([chunk async for chunk in stream])
+
+    names = ZipFile(BytesIO(content)).namelist()
+    assert len(set(names)) == image_count
+    assert not any("error.txt" in name for name in names)
