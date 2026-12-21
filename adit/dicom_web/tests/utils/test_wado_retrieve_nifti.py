@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from io import BytesIO
 from typing import cast
 from unittest.mock import MagicMock
@@ -138,6 +139,60 @@ class TestWadoRetrieveNifti:
             results.append(item)
 
         assert results == []
+
+    @pytest.mark.asyncio
+    async def test_study_keeps_event_loop_free_while_finding_series(self, monkeypatch):
+        loop = asyncio.get_running_loop()
+        loop_ran = threading.Event()
+        loop_ran_during_query: list[bool] = []
+        queries: list[tuple[str, str]] = []
+
+        class FakeOperator:
+            def __init__(self, server):
+                pass
+
+            def find_series(self, query_ds):
+                # A generator, like the method of the real operator. Only the event loop sets
+                # the event, so this times out if the query blocks the loop.
+                loop.call_soon_threadsafe(loop_ran.set)
+                loop_ran_during_query.append(loop_ran.wait(timeout=2))
+                queries.append((query_ds.PatientID, query_ds.StudyInstanceUID))
+                yield _make_series_dataset("1.1", "SR")
+
+        monkeypatch.setattr(wadors_utils, "DicomOperator", FakeOperator)
+
+        query = {"PatientID": "P1", "StudyInstanceUID": "1.2.3"}
+        async for _ in wadors_utils.wado_retrieve_nifti(_make_server(), query, "STUDY"):
+            pass
+
+        assert loop_ran_during_query == [True]
+        assert queries == [("P1", "1.2.3")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "api_error"),
+        [
+            (RetriableDicomError, ServiceUnavailableApiError),
+            (DicomError, BadGatewayApiError),
+        ],
+    )
+    async def test_study_maps_errors_raised_while_finding_series(
+        self, monkeypatch, error, api_error
+    ):
+        class FakeOperator:
+            def __init__(self, server):
+                pass
+
+            def find_series(self, query_ds):
+                yield _make_series_dataset("1.1", "SR")
+                raise error("Query failed")
+
+        monkeypatch.setattr(wadors_utils, "DicomOperator", FakeOperator)
+
+        query = {"PatientID": "P1", "StudyInstanceUID": "1.2.3"}
+        with pytest.raises(api_error, match="Query failed"):
+            async for _ in wadors_utils.wado_retrieve_nifti(_make_server(), query, "STUDY"):
+                pass
 
     @pytest.mark.asyncio
     async def test_series_level(self, monkeypatch):

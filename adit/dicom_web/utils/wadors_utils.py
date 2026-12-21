@@ -185,12 +185,15 @@ async def wado_retrieve_nifti(
 
     try:
         if level == "STUDY":
-            series_list = await sync_to_async(operator.find_series, thread_sensitive=False)(
-                QueryDataset.create(
-                    PatientID=query["PatientID"],
-                    StudyInstanceUID=query["StudyInstanceUID"],
-                )
+            series_query_ds = QueryDataset.create(
+                PatientID=query["PatientID"],
+                StudyInstanceUID=query["StudyInstanceUID"],
             )
+            # find_series is a generator that queries the PACS while it is iterated, so it must
+            # be consumed in the thread. Otherwise the query would block the event loop.
+            series_list = await sync_to_async(
+                lambda: list(operator.find_series(series_query_ds)), thread_sensitive=False
+            )()
 
             for series in series_list:
                 modality = getattr(series, "Modality", None)
