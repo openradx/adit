@@ -94,6 +94,7 @@ def test_store_images_accepts_iterator_on_retry(mocker: MockerFixture):
         (_make_response(503), requests.HTTPError, 5),
         (_make_response(400), requests.HTTPError, 1),
         (requests.ReadTimeout(), requests.ReadTimeout, 1),
+        (requests.exceptions.SSLError(), requests.exceptions.SSLError, 1),
         (
             requests.ConnectionError(ReadTimeoutError(HTTPConnectionPool("x"), "/", "Timeout")),
             requests.ConnectionError,

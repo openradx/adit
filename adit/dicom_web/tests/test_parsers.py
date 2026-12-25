@@ -338,3 +338,16 @@ async def test_runtime_is_linear_in_part_size():
 
     assert len(results) == 1
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.asyncio
+async def test_runtime_is_linear_in_padding_like_image_data():
+    """Scanning all the spaces after a boundary again for every chunk takes minutes here."""
+    pixel_data = b"\r\n--B" + b" " * (8 * 1024 * 1024) + b"X"
+    body = _build_multipart_body([_make_image(pixel_data)], "B")
+
+    start = time.monotonic()
+    results = await _collect(FakeRequest(body, _content_type("B")), chunk_size=512)
+
+    assert [ds.PixelData for ds in results] == [pixel_data]
+    assert time.monotonic() - start < 10

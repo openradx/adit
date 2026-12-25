@@ -170,6 +170,8 @@ class AditClient:
                 assert err.response is not None
                 if err.response.status_code not in STORE_RETRIABLE_STATUS_CODES:
                     raise
+            except requests.exceptions.SSLError:
+                raise  # An invalid certificate is a permanent error, but also a ConnectionError
             except requests.ConnectionError as err:
                 # Requests raises a read timeout in the middle of the response as ConnectionError
                 if err.args and isinstance(err.args[0], ReadTimeoutError):

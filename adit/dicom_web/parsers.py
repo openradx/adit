@@ -10,8 +10,9 @@ from rest_framework.exceptions import NotAcceptable, ParseError
 
 from adit.core.utils.dicom_utils import read_dataset
 
-# What may follow the boundary in a delimiter line: the marker of the closing boundary and padding
-DELIMITER_SUFFIX = re.compile(rb"(--)?[ \t]*")
+# What may follow the boundary in a delimiter line: the marker of the closing boundary and padding.
+# The padding is limited as it is scanned again whenever more data arrives.
+DELIMITER_SUFFIX = re.compile(rb"(--)?[ \t]{0,256}")
 
 
 async def parse_request_in_chunks(
