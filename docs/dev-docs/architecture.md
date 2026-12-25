@@ -28,7 +28,18 @@ ADIT uses [Procrastinate](https://procrastinate.readthedocs.io/en/stable/), a Po
 
 **Tasks** (`adit/core/tasks.py`, `adit/mass_transfer/tasks.py`): `process_dicom_task` (`dicom` queue), `process_mass_transfer_task` (`mass_transfer` queue), `queue_mass_transfer_tasks` and `check_disk_space` (`default` queue), `sweep_stale_tasks_periodic` (see below). `backup_db`, `retry_stalled_jobs` and `broadcast_mail` come from `adit_radis_shared`.
 
-Tasks run in a separate process with a timeout (`DICOM_TASK_PROCESS_TIMEOUT`, 20 minutes; `MASS_TRANSFER_PROCESS_TIMEOUT` for mass transfers). A `RetriableDicomError` retries the task up to `DICOM_TASK_MAX_ATTEMPTS` (3) times with linear backoff (2 → 4 → 6 minutes); transient network errors are retried first at the connector level by [stamina](https://stamina.hynek.me/).
+DICOM tasks run in a separate process with a timeout (`DICOM_TASK_PROCESS_TIMEOUT`, 20 minutes; `MASS_TRANSFER_PROCESS_TIMEOUT` for mass transfers), see [Task process](#task-process). A `RetriableDicomError` retries the task up to `DICOM_TASK_MAX_ATTEMPTS` (3) times with linear backoff (2 → 4 → 6 minutes); transient network errors are retried first at the connector level by [stamina](https://stamina.hynek.me/).
+
+#### Task process
+
+`run_dicom_task_process()` (`adit/core/utils/task_process.py`) runs each DICOM task in its own child process and waits for its result, so that a hanging transfer can be killed on timeout or cancel. The worker has threads and therefore never forks itself: it starts a fork server (Python's `forkserver` start method) with its first DICOM task, which loads Django once (`adit/core/forkserver_preload.py`) and then forks one child per task.
+
+- A child inherits nothing from the worker. It gets the model label and the ID of the task, opens its own database connection, and sets up OpenTelemetry itself. Logging is already configured by the preload, the child only adds the OpenTelemetry handler. The result or the exception goes back to the worker pickled, so an exception with its own `__init__` signature needs a `__reduce__` (see `IncompleteFetchError`).
+- Code imported by the preload module must not open a database connection or start a thread, as all children would inherit it. This also applies to the logging handlers in the settings.
+- A killed child can't clean up. Its temporary files are therefore in a folder that the worker creates for each task and removes when the child is gone.
+- When the worker dies, even by SIGKILL, its children end themselves and remove their folder, and the fork server follows. This doesn't work when the whole container is killed, so some images may stay in the stopped container.
+- A finished child gets up to 3 seconds to send its last telemetry (`EXIT_TIMEOUT`).
+- In tests, a mock or a changed setting does not reach the child. `ExampleProcessor` (`adit/core/tests/example_app/processors.py`) is controlled through the task in the database instead.
 
 #### Task recovery
 

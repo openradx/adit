@@ -59,7 +59,7 @@ class IncompleteFetchError(RetriableDicomError):
     def __reduce__(
         self,
     ) -> tuple[type["IncompleteFetchError"], tuple[str, int, int, list[str]]]:
-        # The error leaves the Pebble task process pickled. By default an exception is
+        # The error leaves the task process pickled. By default an exception is
         # rebuilt from self.args, which only holds the message.
         return (
             type(self),

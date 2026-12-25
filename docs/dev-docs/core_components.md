@@ -247,7 +247,7 @@ classDiagram
 
 **Task Claiming and Recovery:**
 
-A processor is only ever started by `_run_dicom_task()` (`adit/core/tasks.py`) after it has claimed the task with one conditional `PENDING → IN_PROGRESS` UPDATE that also records the Procrastinate row in `DicomTask.queued_job`. Processors therefore never touch the task status themselves; they return a `ProcessingResult` (status, message, log) and the runner persists it and re-evaluates the job. Tasks left `IN_PROGRESS` by a killed worker are repaired by the stale task sweep in `adit/core/utils/recovery.py`, described in [Task recovery](architecture.md#task-recovery).
+A processor is only ever started by `_run_dicom_task()` (`adit/core/tasks.py`) after it has claimed the task with one conditional `PENDING → IN_PROGRESS` UPDATE that also records the Procrastinate row in `DicomTask.queued_job`. Processors therefore never touch the task status themselves; they return a `ProcessingResult` (status, message, log) and the runner persists it and re-evaluates the job. They run in a child process of their own, described in [Task process](architecture.md#task-process). Tasks left `IN_PROGRESS` by a killed worker are repaired by the stale task sweep in `adit/core/utils/recovery.py`, described in [Task recovery](architecture.md#task-recovery).
 
 ## Application-Specific Usage Patterns
 
