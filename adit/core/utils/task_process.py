@@ -12,11 +12,11 @@ import importlib
 import logging
 import multiprocessing
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
-from multiprocessing.connection import Connection, wait
+from multiprocessing.connection import Connection
+from multiprocessing.util import Finalize
 from typing import TYPE_CHECKING, cast
 
 from adit_radis_shared.telemetry import (
@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PRELOAD_MODULE = "adit.core.forkserver_preload"
+
+_cleanups: set[subprocess.Popen] = set()
 
 
 def start_dicom_task_process(
@@ -51,31 +53,50 @@ def start_dicom_task_process(
     temp_dir = tempfile.mkdtemp(prefix="adit_task_")
     # Only the process keeps the write end open, so the read end tells when it is gone
     process_gone, process_alive = context.Pipe(duplex=False)
-    threading.Thread(
-        target=_remove_temp_dir, args=(temp_dir, process_gone), name="temp-dir-cleanup", daemon=True
-    ).start()
     with process_alive:
+        with process_gone:
+            _start_cleanup(temp_dir, process_gone)
         return cast(
             ProcessFuture,
             run_in_process(_process_dicom_task)(model_label, task_id, temp_dir, process_alive),
         )
 
 
-def _remove_temp_dir(temp_dir: str, process_gone: Connection) -> None:
-    """Remove the images a killed process left behind, as it can't clean up itself."""
-    with process_gone:
-        wait([process_gone])
-    try:
-        shutil.rmtree(temp_dir)
-    except OSError:
-        logger.exception("Could not remove the temporary folder %s.", temp_dir)
+def _start_cleanup(temp_dir: str, process_gone: Connection) -> None:
+    """Remove the images a killed process left behind, as it can't clean up itself.
+
+    This is done by a helper process, as the worker may get killed, too.
+    """
+    for cleanup in list(_cleanups):
+        if cleanup.poll() is not None:
+            _cleanups.discard(cleanup)
+
+    _cleanups.add(
+        subprocess.Popen(
+            # Reading ends when the process is gone
+            ["sh", "-c", 'cat; rm -rf "$1"', "sh", temp_dir],
+            stdin=process_gone.fileno(),
+            # Not interrupted together with the worker by Ctrl+C
+            start_new_session=True,
+        )
+    )
+
+
+def _wait_for_cleanups() -> None:
+    for cleanup in list(_cleanups):
+        cleanup.wait()
+
+
+# When the worker exits its container stops, which would kill the helper processes. The
+# negative priority makes it run after multiprocessing has ended the task processes.
+Finalize(None, _wait_for_cleanups, exitpriority=-1)
 
 
 def _process_dicom_task(
     model_label: str, task_id: int, temp_dir: str, process_alive: Connection
 ) -> "ProcessingResult":
     tempfile.tempdir = temp_dir
-    _exit_when_worker_is_gone(temp_dir)
+    _exit_when_worker_is_gone()
 
     # Already loaded in a child of the fork server, unless preloading failed. The fork
     # server ignores an ImportError, here it is raised and reported to the worker.
@@ -91,7 +112,7 @@ def _process_dicom_task(
     return processor.process()
 
 
-def _exit_when_worker_is_gone(temp_dir: str) -> None:
+def _exit_when_worker_is_gone() -> None:
     """Don't outlive a killed worker, whose task gets revived and run again.
 
     The parent of this process is the fork server, which stays alive as long as one of its
@@ -102,14 +123,7 @@ def _exit_when_worker_is_gone(temp_dir: str) -> None:
 
     def watch() -> None:
         worker.join()
-        try:
-            # Other threads may still write files, so leave the removal to a process that
-            # waits for the end of this one, which closes its stdin
-            subprocess.Popen(
-                ["sh", "-c", 'cat; rm -rf "$1"', "sh", temp_dir], stdin=subprocess.PIPE
-            )
-        finally:
-            os._exit(1)
+        os._exit(1)
 
     threading.Thread(target=watch, name="worker-watchdog", daemon=True).start()
 

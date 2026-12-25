@@ -141,7 +141,8 @@ def test_temporary_files_of_a_killed_process_are_removed(mocker: MockerFixture):
     task = _create_task("hang")
     mkdtemp = mocker.spy(tempfile, "mkdtemp")
     future = start_dicom_task_process(MODEL_LABEL, task.pk, timeout=30)
-    temp_dir = Path(mkdtemp.spy_return)
+    # A starting fork server creates another one afterwards
+    temp_dir = Path(mkdtemp.spy_return_list[0])
     _wait_until(lambda: _is_hanging(task))
     assert list(temp_dir.iterdir())
 
@@ -178,6 +179,37 @@ def test_nothing_is_left_behind_when_the_worker_gets_killed(tmp_path: Path):
     assert not list(tmp_path.glob("adit_task_*"))
     # The process also has its logging set up
     assert f"Start processing of {task}." in output
+
+
+@pytest.mark.django_db(transaction=True)
+def test_worker_removes_temporary_files_before_it_exits(tmp_path: Path):
+    task = _create_task("hang")
+    script = (
+        "import django; django.setup()\n"
+        "from adit.core.utils.task_process import start_dicom_task_process\n"
+        f"future = start_dicom_task_process({MODEL_LABEL!r}, {task.pk})\n"
+        "input()\n"
+        "future.cancel()\n"
+    )
+    worker = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        text=True,
+        env=os.environ | {"TMPDIR": str(tmp_path)},
+    )
+    try:
+        _wait_until(lambda: _is_hanging(task))
+        [temp_dir] = tmp_path.glob("adit_task_*")
+        # Enough files that their removal takes a while
+        for i in range(5000):
+            (temp_dir / f"{i}.dcm").touch()
+
+        worker.communicate("\n", timeout=30)
+
+        assert not temp_dir.exists()
+    finally:
+        worker.kill()
+        worker.wait()
 
 
 @pytest.mark.django_db(transaction=True)

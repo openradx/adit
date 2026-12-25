@@ -36,8 +36,8 @@ DICOM tasks run in a separate process with a timeout (`DICOM_TASK_PROCESS_TIMEOU
 
 - A child inherits nothing from the worker. It gets the model label and the ID of the task, opens its own database connection, and sets up logging and OpenTelemetry itself. The result or the exception goes back to the worker pickled, so an exception with its own `__init__` signature needs a `__reduce__` (see `IncompleteFetchError`).
 - Code imported by the preload module must not open a database connection or start a thread, as all children would inherit it.
-- A killed child can't clean up. Its temporary files are therefore in a folder that the worker creates for each task and removes when the child is gone.
-- When the worker dies, even by SIGKILL, its children end themselves and the fork server follows. Each child leaves a helper process behind that removes the folder.
+- A killed child can't clean up. Its temporary files are therefore in a folder that the worker creates for each task. A helper process, also started by the worker, removes it when the child is gone. The worker waits for its helper processes before it exits.
+- When the worker dies, even by SIGKILL, its children end themselves and the fork server follows. The helper processes stay until they have removed the folders.
 - In tests, a mock or a changed setting does not reach the child. `ExampleProcessor` (`adit/core/tests/example_app/processors.py`) is controlled through the task in the database instead.
 
 #### Task recovery
