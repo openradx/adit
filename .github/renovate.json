@@ -29,6 +29,12 @@
       "matchManagers": ["pep621"],
       "matchPackageNames": ["autobahn"],
       "allowedVersions": "<25.11.1"
+    },
+    {
+      "description": "adit-radis-shared is bumped by hand, together with the app changes that go with it. Matched by depName because the packageName differs between tag and commit pins",
+      "matchManagers": ["pep621"],
+      "matchDepNames": ["adit-radis-shared"],
+      "enabled": false
     }
   ]
 }
