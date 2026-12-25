@@ -155,6 +155,7 @@ class AditClient:
 
     def store_images(self, ae_title: str, images: list[Dataset]) -> Dataset:
         """Store images."""
+        images = list(images)  # An iterator would be exhausted when we retry
         dicomweb_client = self._create_dicom_web_client(ae_title, timeout=STORE_TIMEOUT)
 
         # DICOMwebClient sends larger uploads with a generator that is already exhausted when

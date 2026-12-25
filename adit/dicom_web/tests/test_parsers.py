@@ -147,6 +147,24 @@ async def test_parses_quoted_boundary():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        'multipart/related; boundary=B; type="application/dicom"',
+        'multipart/related; boundary="B"; type="application/dicom"',
+        'multipart/related; type="application/dicom"; Boundary=B ; start=x',
+    ],
+)
+async def test_parses_boundary_followed_by_other_parameters(content_type: str):
+    datasets = [_make_dataset(f"1.2.{i}") for i in range(3)]
+    request = FakeRequest(_build_multipart_body(datasets, "B"), content_type)
+
+    results = await _collect(request)
+
+    assert [str(ds.SOPInstanceUID) for ds in results] == ["1.2.0", "1.2.1", "1.2.2"]
+
+
+@pytest.mark.asyncio
 async def test_streaming_across_small_chunks():
     """A boundary split across several ``read`` calls must still be detected."""
     ds = _make_dataset("4.5.6")

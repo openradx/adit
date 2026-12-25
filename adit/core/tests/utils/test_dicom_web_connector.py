@@ -27,7 +27,7 @@ from requests import HTTPError
 from adit.core.errors import DicomError, RetriableDicomError
 from adit.core.models import DicomServer
 from adit.core.utils.dicom_dataset import QueryDataset
-from adit.core.utils.dicom_web_connector import DicomWebConnector
+from adit.core.utils.dicom_web_connector import STORE_TIMEOUT, DicomWebConnector
 
 PATCH_TARGET = "adit.core.utils.dicom_web_connector.DICOMwebClient"
 
@@ -443,17 +443,40 @@ class TestSendStowRs:
         ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
         ds.EncapsulatedDocument = b"x" * 2_000_000  # larger than the chunk size of DICOMwebClient
         body_sizes: list[int] = []
+        timeouts: list[tuple[float, float]] = []
 
-        def post(url, data, **kwargs):
+        def post(url, data, timeout, **kwargs):
             body_sizes.append(sum(len(chunk) for chunk in data))
+            timeouts.append(timeout)
             raise error
 
         with patch("requests.Session.post", side_effect=post):
-            with pytest.raises(RetriableDicomError, match="STOW-RS operation"):
+            with pytest.raises(RetriableDicomError, match="STOW-RS of SOP instance 1.1"):
                 connector.send_stow_rs([ds])
 
         assert len(body_sizes) == 1
         assert body_sizes[0] > 2_000_000
+        assert timeouts == [STORE_TIMEOUT]
+
+    @pytest.mark.parametrize("error", [requests.ConnectionError(), requests.ReadTimeout()])
+    def test_connection_failure_skips_remaining_images(self, error: Exception):
+        """Otherwise every image runs into the timeout when the PACS is unreachable."""
+        connector = DicomWebConnector(make_server())
+        fake_client = MagicMock()
+        fake_client.store_instances.side_effect = error
+        with patch_client(fake_client):
+            with pytest.raises(RetriableDicomError):
+                connector.send_stow_rs([make_dataset("1.1"), make_dataset("2.2")])
+
+        assert fake_client.store_instances.call_count == 1
+
+    def test_ssl_error_is_not_retriable(self):
+        connector = DicomWebConnector(make_server())
+        fake_client = MagicMock()
+        fake_client.store_instances.side_effect = requests.exceptions.SSLError()
+        with patch_client(fake_client):
+            with pytest.raises(requests.exceptions.SSLError):
+                connector.send_stow_rs([make_dataset("1.1")])
 
     def test_non_retriable_failure_reraised(self):
         """A permanent per-instance failure (400) re-raises the HTTPError."""

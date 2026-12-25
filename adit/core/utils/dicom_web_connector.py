@@ -28,8 +28,15 @@ logger = logging.getLogger(__name__)
 
 Modifier = Callable[[Dataset], None]
 
+DEFAULT_TIMEOUT = 20
 
-def connect_to_server():
+# (connect, read) timeout in seconds of an upload. A PACS may only respond after it has stored
+# the image, which can take long for a large one. The read timeout must be shorter than the one
+# of AditClient, so that its users get our error response instead of running into a timeout.
+STORE_TIMEOUT = (20, 300)
+
+
+def connect_to_server(timeout: float | tuple[float, float] = DEFAULT_TIMEOUT):
     """
     Creates a DICOMwebClient instance and makes it available as
     `self.dicomweb_client` in the decorated method.
@@ -58,6 +65,7 @@ def connect_to_server():
                     self.server.dicomweb_stow_prefix if self.server.dicomweb_stow_prefix else None
                 ),
                 headers=headers,
+                timeout=timeout,
             )
 
         @wraps(func)
@@ -191,7 +199,7 @@ class DicomWebConnector:
             _handle_dicomweb_error(err, "WADO-RS")
 
     @retry_dicomweb_store
-    @connect_to_server()
+    @connect_to_server(timeout=STORE_TIMEOUT)
     def send_stow_rs(
         self,
         resource: PathLike | list[Dataset],
@@ -215,9 +223,13 @@ class DicomWebConnector:
                     retriable_failures.append(ds.SOPInstanceUID)
                 else:
                     _handle_dicomweb_error(err, "STOW-RS")
+            except requests.exceptions.SSLError:
+                raise  # An invalid certificate is a permanent error, but also a ConnectionError
             except (requests.ConnectionError, requests.Timeout) as err:
-                logger.warning("STOW-RS of SOP instance %s failed: %s", ds.SOPInstanceUID, err)
-                retriable_failures.append(ds.SOPInstanceUID)
+                # Do not try the remaining images as each of them could run into the timeout
+                raise RetriableDicomError(
+                    f"STOW-RS of SOP instance {ds.SOPInstanceUID} failed: {err}"
+                ) from err
 
         if not self.server.dicomweb_stow_support:
             raise DicomError("DICOMweb STOW-RS is not supported by the server.")

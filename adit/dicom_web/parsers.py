@@ -2,6 +2,7 @@ import io
 from collections.abc import AsyncIterator
 
 from django.http import HttpRequest
+from django.utils.http import parse_header_parameters
 from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
 from rest_framework.exceptions import NotAcceptable, ParseError
@@ -17,11 +18,9 @@ async def parse_request_in_chunks(
     Raises a ParseError if the body ends before the closing boundary. Such a body is
     incomplete (or completely empty), so treating it as a success would lose images silently.
     """
-    try:
-        media_type: str | None = request.content_type
-        assert media_type is not None, "Content-Type header is required"
-        boundary: bytes = media_type.split("boundary=")[1].strip('"').encode()
-    except (IndexError, AssertionError):
+    _, params = parse_header_parameters(request.content_type or "")
+    boundary = params.get("boundary", "").encode()
+    if not boundary:
         raise NotAcceptable("Invalid multipart request with no boundary")
 
     # The line break before a boundary belongs to the delimiter, not to the part. The first

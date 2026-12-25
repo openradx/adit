@@ -74,6 +74,17 @@ def test_store_images_sends_all_images_again_on_retry(mocker: MockerFixture, fai
     assert bodies[0] == bodies[1] == bodies[2]
 
 
+def test_store_images_accepts_iterator_on_retry(mocker: MockerFixture):
+    success = _make_response(200, b'{"00081198": {"vr": "SQ", "Value": []}}')
+    bodies = _mock_post(mocker, [_make_response(503), success])
+
+    images = iter([_make_large_image()])
+    AditClient("http://localhost", "token").store_images("ORTHANC1", images)  # type: ignore
+
+    assert len(bodies[0]) > 2_000_000
+    assert bodies[0] == bodies[1]
+
+
 @pytest.mark.parametrize(
     ("failure", "error", "attempts"),
     [
