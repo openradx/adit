@@ -3,7 +3,6 @@ import multiprocessing
 import subprocess
 import traceback
 from concurrent import futures
-from time import sleep
 from typing import cast
 
 import pglock
@@ -130,7 +129,10 @@ def _run_dicom_task(
         while not future.done():
             if context.should_abort():
                 future.cancel()
-                sleep(settings.DICOM_TASK_CANCELED_MONITOR_INTERVAL)
+            else:
+                # Returns early when the task ends, but not when it was canceled:
+                # pebble doesn't notify waiters about cancel().
+                futures.wait([future], timeout=settings.DICOM_TASK_CANCELED_MONITOR_INTERVAL)
         db.close_old_connections()
 
     try:
