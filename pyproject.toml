@@ -48,7 +48,6 @@ dependencies = [
     "stamina>=25.1.0",
     "stream-zip>=0.0.83",
     "Twisted[tls,http2]>=24.11.0",
-    "wait-for-it>=2.3.0",
     "watchfiles>=1.0.4",
     "whitenoise>=6.9.0",
 ]
@@ -106,7 +105,7 @@ constraint-dependencies = ["autobahn<25.11.1"]
 
 [tool.uv.sources]
 adit-client = { path = "./adit-client", editable = true }
-adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.29.0" }
+adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", rev = "2806a5d3e8f2c9f491ea1466d7aaa436fb8a2ddc" }
 
 [tool.pyright]
 ignore = ["**/migrations", "**/*.ipynb"]
