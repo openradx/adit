@@ -39,7 +39,6 @@ dependencies = [
     "Markdown>=3.7",
     "openpyxl>=3.1.5",
     "pandas>=2.2.3",
-    "pebble>=5.1.0",
     "procrastinate[django]>=3.0.2",
     "psycopg[binary]>=3.2.5",
     "pyarrow>=19.0.1",

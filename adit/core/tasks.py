@@ -8,18 +8,16 @@ from django import db
 from django.conf import settings
 from django.db.models import F
 from django.utils import timezone
-from pebble import ProcessFuture, concurrent
 from procrastinate import JobContext, RetryStrategy
 from procrastinate.contrib.django import app
 
 from .errors import DicomError, RetriableDicomError
 from .models import DicomFolder, DicomJob, DicomTask
-from .types import ProcessingResult
 from .utils.db_utils import ensure_db_connection
 from .utils.mail import send_mail_to_admins
 from .utils.model_utils import DICOM_JOB_POST_PROCESS_LOCK
 from .utils.recovery import sweep_stale_dicom_tasks
-from .utils.task_process import start_dicom_task_process
+from .utils.task_process import run_dicom_task_process
 from .utils.task_utils import get_dicom_task
 
 logger = logging.getLogger(__name__)
@@ -109,21 +107,14 @@ def _run_dicom_task(
 
     logger.info(f"Processing of {dicom_task} started.")
 
-    @concurrent.thread()
-    def _monitor_task(context: JobContext, future: ProcessFuture) -> None:
-        while not future.done():
-            if context.should_abort():
-                future.cancel()
-            else:
-                # Returns early when the task ends, but not when it was canceled:
-                # pebble doesn't notify waiters about cancel().
-                futures.wait([future], timeout=settings.DICOM_TASK_CANCELED_MONITOR_INTERVAL)
-        db.close_old_connections()
-
     try:
-        future = start_dicom_task_process(model_label, task_id, timeout=process_timeout)
-        _monitor_task(context, future)
-        result: ProcessingResult = future.result()
+        result = run_dicom_task_process(
+            model_label,
+            task_id,
+            timeout=process_timeout,
+            should_abort=context.should_abort,
+            poll_interval=settings.DICOM_TASK_CANCELED_MONITOR_INTERVAL,
+        )
         dicom_task.status = result["status"]
         dicom_task.message = result["message"]
         dicom_task.log = result["log"]

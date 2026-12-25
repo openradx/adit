@@ -1,13 +1,10 @@
 import logging
-import threading
-from collections.abc import Callable
 from concurrent import futures
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 from adit_radis_shared.common.utils.testing_helpers import run_worker_once
-from pebble import ProcessFuture
 from procrastinate import JobContext
 from procrastinate.contrib.django.models import ProcrastinateJob
 from pytest_mock import MockerFixture
@@ -186,64 +183,24 @@ def test_process_dicom_task_transitions_to_failure_after_max_retries():
 # Direct _run_dicom_task tests
 #
 # These exercise the task-processing layer (including the pglock.advisory
-# distributed-lock + post_process path) without spawning a real pebble
-# subprocess. The pebble process/thread helpers are stubbed so the processor's
-# process() runs in-process and we control the future result, cancellation and
-# timeouts deterministically.
+# distributed-lock + post_process path) without spawning a real process, see
+# test_task_process.py for those. We control its result, cancellation and timeouts
+# deterministically.
 # ---------------------------------------------------------------------------
 
 
-class _FakeFuture:
-    def __init__(self, result=None, exc: Exception | None = None):
-        self._result = result
-        self._exc = exc
-
-    def done(self) -> bool:
-        return True
-
-    def result(self):
-        if self._exc is not None:
-            raise self._exc
-        return self._result
-
-
-def _install_pebble_stubs(
+def _stub_process(
     mocker: MockerFixture,
     *,
-    future: _FakeFuture,
+    result: ProcessingResult | None = None,
+    error: Exception | None = None,
 ) -> None:
-    """Replace pebble's process/thread decorators so no real subprocess/thread runs.
-
-    `concurrent.process(...)` returns a decorator; the decorated callable returns
-    our fake future. `concurrent.thread()` returns a decorator whose callable is a
-    no-op (the monitor loop is irrelevant when the future is already done).
-    """
-
-    def fake_process(*p_args, **p_kwargs):
-        def decorator(func):
-            def wrapper(*args, **kwargs):
-                return future
-
-            return wrapper
-
-        return decorator
-
-    def fake_thread(*t_args, **t_kwargs):
-        def decorator(func):
-            def wrapper(*args, **kwargs):
-                return None
-
-            return wrapper
-
-        return decorator
-
-    mocker.patch.object(tasks_module.concurrent, "process", side_effect=fake_process)
-    mocker.patch.object(tasks_module.concurrent, "thread", side_effect=fake_thread)
+    mocker.patch.object(
+        tasks_module, "run_dicom_task_process", return_value=result, side_effect=error
+    )
 
 
-def _make_context(
-    attempts: int = 0, should_abort: Callable[[], bool] = lambda: False
-) -> JobContext:
+def _make_context(attempts: int = 0) -> JobContext:
     # The claim stamps context.job.id onto the task, so the row must really exist.
     row = ProcrastinateJob.objects.create(
         queue_name="dicom",
@@ -257,7 +214,7 @@ def _make_context(
     job = SimpleNamespace(attempts=attempts, id=row.pk)
     # _run_dicom_task only reads context.job.attempts, context.job.id and
     # context.should_abort(); a SimpleNamespace duck-types those.
-    return cast(JobContext, SimpleNamespace(job=job, should_abort=should_abort))
+    return cast(JobContext, SimpleNamespace(job=job, should_abort=lambda: False))
 
 
 @pytest.mark.django_db(transaction=True)
@@ -271,7 +228,7 @@ def test_run_dicom_task_success_sets_job_in_progress_then_finishes(mocker: Mocke
         "message": "All good",
         "log": "some log",
     }
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=result))
+    _stub_process(mocker, result=result)
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -295,7 +252,7 @@ def test_run_dicom_task_handles_cancellation(mocker: MockerFixture):
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=futures.CancelledError()))
+    _stub_process(mocker, error=futures.CancelledError())
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -312,7 +269,7 @@ def test_run_dicom_task_handles_timeout(mocker: MockerFixture):
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=futures.TimeoutError()))
+    _stub_process(mocker, error=futures.TimeoutError())
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -329,7 +286,7 @@ def test_run_dicom_task_retriable_error_below_max_marks_pending_and_reraises(
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=RetriableDicomError("transient")))
+    _stub_process(mocker, error=RetriableDicomError("transient"))
 
     # attempts=0 -> 0 + 1 < 3 -> should be retried
     with pytest.raises(RetriableDicomError, match="transient"):
@@ -349,7 +306,7 @@ def test_run_dicom_task_retriable_error_on_final_attempt_marks_failure(
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=RetriableDicomError("permanent")))
+    _stub_process(mocker, error=RetriableDicomError("permanent"))
 
     # attempts=2 -> 2 + 1 < 3 is False -> FAILURE (with default DICOM_TASK_MAX_ATTEMPTS=3)
     with pytest.raises(RetriableDicomError, match="permanent"):
@@ -368,7 +325,7 @@ def test_run_dicom_task_unexpected_error_marks_failure_with_traceback(
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=ValueError("kaboom")))
+    _stub_process(mocker, error=ValueError("kaboom"))
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -385,7 +342,7 @@ def test_run_dicom_task_non_retriable_dicom_error_marks_failure(mocker: MockerFi
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=DicomError("bad config")))
+    _stub_process(mocker, error=DicomError("bad config"))
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -407,7 +364,7 @@ def test_run_dicom_task_skips_delivery_when_task_is_not_pending(
     )
     model_label = get_model_label(ExampleTransferTask)
     process = mocker.patch.object(ExampleProcessor, "process")
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=None))
+    _stub_process(mocker, result=None)
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -429,7 +386,7 @@ def test_run_dicom_task_claim_increments_attempts_and_sets_start(mocker: MockerF
     )
     model_label = get_model_label(ExampleTransferTask)
     result: ProcessingResult = {"status": DicomTask.Status.SUCCESS, "message": "", "log": ""}
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=result))
+    _stub_process(mocker, result=result)
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -454,7 +411,7 @@ def test_run_dicom_task_claim_stamps_the_delivering_row(mocker: MockerFixture):
         "message": "All good",
         "log": "",
     }
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=result))
+    _stub_process(mocker, result=result)
 
     context = _make_context()
     assert context.job
@@ -500,90 +457,3 @@ def test_check_disk_space_no_warning_when_under_limit(mocker: MockerFixture):
     tasks_module.check_disk_space()
 
     mail_mock.assert_not_called()
-
-
-def _stub_process_and_capture_monitor(
-    mocker: MockerFixture, future: ProcessFuture
-) -> list[futures.Future]:
-    """Replace only the subprocess, so that the real monitor thread watches `future`.
-
-    Returns a list that receives the future of the monitor thread.
-    """
-    monitors: list[futures.Future] = []
-    real_thread = tasks_module.concurrent.thread
-
-    def capturing_thread(*t_args, **t_kwargs):
-        def decorator(func):
-            start_thread = real_thread(*t_args, **t_kwargs)(func)
-
-            def wrapper(*args, **kwargs):
-                monitors.append(start_thread(*args, **kwargs))
-                return monitors[-1]
-
-            return wrapper
-
-        return decorator
-
-    mocker.patch.object(
-        tasks_module.concurrent, "process", return_value=lambda func: lambda *args: future
-    )
-    mocker.patch.object(tasks_module.concurrent, "thread", side_effect=capturing_thread)
-    return monitors
-
-
-@pytest.mark.django_db(transaction=True)
-def test_run_dicom_task_monitor_waits_between_abort_checks(mocker: MockerFixture, settings):
-    # Much longer than the task runs: the monitor may check only once, and it must
-    # notice the end of the task without waiting for the interval to elapse.
-    settings.DICOM_TASK_CANCELED_MONITOR_INTERVAL = 30
-    dicom_job = ExampleTransferJobFactory.create(status=DicomJob.Status.PENDING)
-    dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
-    model_label = get_model_label(ExampleTransferTask)
-
-    future = ProcessFuture()
-    future.set_running_or_notify_cancel()
-    monitors = _stub_process_and_capture_monitor(mocker, future)
-    result: ProcessingResult = {"status": DicomTask.Status.SUCCESS, "message": "", "log": ""}
-    timer = threading.Timer(0.5, future.set_result, args=(result,))
-
-    def should_abort():
-        # The task ends some time after the first check.
-        if should_abort_mock.call_count == 1:
-            timer.start()
-        return False
-
-    should_abort_mock = mocker.Mock(side_effect=should_abort)
-
-    tasks_module._run_dicom_task(
-        _make_context(should_abort=should_abort_mock), model_label, dicom_task.pk
-    )
-
-    monitors[0].result(timeout=5)
-    assert should_abort_mock.call_count == 1
-    dicom_task.refresh_from_db()
-    assert dicom_task.status == DicomTask.Status.SUCCESS
-
-
-@pytest.mark.django_db(transaction=True)
-def test_run_dicom_task_monitor_cancels_on_abort_request(mocker: MockerFixture, settings):
-    settings.DICOM_TASK_CANCELED_MONITOR_INTERVAL = 0.1
-    dicom_job = ExampleTransferJobFactory.create(status=DicomJob.Status.CANCELING)
-    dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
-    model_label = get_model_label(ExampleTransferTask)
-
-    future = ProcessFuture()
-    future.set_running_or_notify_cancel()
-    monitors = _stub_process_and_capture_monitor(mocker, future)
-    # The abort request arrives while the task is already running.
-    should_abort = mocker.Mock(side_effect=[False, False, True])
-
-    tasks_module._run_dicom_task(
-        _make_context(should_abort=should_abort), model_label, dicom_task.pk
-    )
-
-    monitors[0].result(timeout=5)
-    assert should_abort.call_count == 3
-    dicom_task.refresh_from_db()
-    dicom_job.refresh_from_db()
-    assert dicom_task.status == DicomTask.Status.CANCELED
-    assert dicom_job.status == DicomJob.Status.CANCELED

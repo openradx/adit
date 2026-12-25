@@ -504,7 +504,7 @@ if not 0 <= C_MOVE_REFETCH_MAX_MISSING_PERCENT <= 100:
 # always fails.
 C_MOVE_FAIL_ON_INCOMPLETE = env.bool("C_MOVE_FAIL_ON_INCOMPLETE", default=True)
 
-# Pebble process timeout for mass transfer tasks. A task processes an entire partition
+# Process timeout for mass transfer tasks. A task processes an entire partition
 # (discovery + export + convert) and can run for hours.
 MASS_TRANSFER_PROCESS_TIMEOUT = 24 * 60 * 60  # seconds (24 hours)
 
