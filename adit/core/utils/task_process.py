@@ -69,10 +69,10 @@ def run_dicom_task_process(
             process.start()
         deadline = time.monotonic() + (timeout or float("inf"))
         try:
-            while not receiver.poll(poll_interval):
+            while not receiver.poll(min(poll_interval, deadline - time.monotonic())):
                 if should_abort():
                     raise futures.CancelledError
-                if time.monotonic() > deadline:
+                if time.monotonic() >= deadline:
                     raise futures.TimeoutError
             try:
                 result, error, error_traceback = receiver.recv()

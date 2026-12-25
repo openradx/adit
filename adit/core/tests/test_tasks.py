@@ -17,7 +17,6 @@ from adit.core.utils.model_utils import get_model_label
 
 from .example_app.factories import ExampleTransferJobFactory, ExampleTransferTaskFactory
 from .example_app.models import ExampleTransferTask
-from .example_app.processors import ExampleProcessor
 
 
 @pytest.fixture(autouse=True)
@@ -363,12 +362,11 @@ def test_run_dicom_task_skips_delivery_when_task_is_not_pending(
         status=task_status, job=dicom_job, attempts=1, message="untouched"
     )
     model_label = get_model_label(ExampleTransferTask)
-    process = mocker.patch.object(ExampleProcessor, "process")
-    _stub_process(mocker, result=None)
+    run_process = mocker.patch.object(tasks_module, "run_dicom_task_process")
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
-    process.assert_not_called()
+    run_process.assert_not_called()
     dicom_task.refresh_from_db()
     dicom_job.refresh_from_db()
     assert dicom_task.status == task_status

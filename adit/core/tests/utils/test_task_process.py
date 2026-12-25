@@ -186,6 +186,16 @@ def test_nothing_is_left_behind_when_the_process_gets_killed(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_timeout_does_not_wait_for_the_poll_interval():
+    start = time.monotonic()
+
+    with pytest.raises(futures.TimeoutError):
+        _run(_create_task("hang"), timeout=1, poll_interval=30)
+
+    assert time.monotonic() - start < 15
+
+
+@pytest.mark.django_db(transaction=True)
 def test_nothing_is_left_behind_when_the_worker_gets_killed(tmp_path: Path):
     task = _create_task("hang")
     worker = _start_worker(task, TMPDIR=str(tmp_path))
