@@ -40,8 +40,9 @@ services:
       # Docker doesn't restart unhealthy containers. So when the server accepts connections,
       # but doesn't answer them (curl exits with 28) three times in a row, we kill it and the
       # restart policy starts the container again.
+      # A redirect is an error too: an image that doesn't know the proxy redirects forever.
       test: |
-        curl -f -sS --noproxy '*' --max-time 25 -H 'X-Forwarded-Proto: https' http://localhost:8000/health/
+        curl -f -L --max-redirs 0 -sS --noproxy '*' --max-time 25 -H 'X-Forwarded-Proto: https' http://localhost:8000/health/
         code=$$?
         hangs=0
         if [ $$code -eq 28 ]; then
