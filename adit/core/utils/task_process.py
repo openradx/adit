@@ -13,6 +13,7 @@ import logging
 import multiprocessing
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 from multiprocessing.connection import Connection, wait
@@ -101,8 +102,14 @@ def _exit_when_worker_is_gone(temp_dir: str) -> None:
 
     def watch() -> None:
         worker.join()
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        os._exit(1)
+        try:
+            # Other threads may still write files, so leave the removal to a process that
+            # waits for the end of this one, which closes its stdin
+            subprocess.Popen(
+                ["sh", "-c", 'cat; rm -rf "$1"', "sh", temp_dir], stdin=subprocess.PIPE
+            )
+        finally:
+            os._exit(1)
 
     threading.Thread(target=watch, name="worker-watchdog", daemon=True).start()
 

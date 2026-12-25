@@ -1,6 +1,6 @@
 import signal
 import tempfile
-import time
+from pathlib import Path
 
 from ...errors import DicomError, IncompleteFetchError, RetriableDicomError
 from ...models import DicomTask
@@ -41,10 +41,12 @@ class ExampleProcessor(DicomTaskProcessor):
             case "hang":
                 # Only SIGKILL ends it
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                tempfile.mkdtemp(prefix="adit_")
+                folder = Path(tempfile.mkdtemp(prefix="adit_"))
                 self.dicom_task.message = HANGING_MESSAGE
                 self.dicom_task.save()
+                # Still writes files while the process is being ended
                 while True:
-                    time.sleep(1)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "image.dcm").touch()
             case unknown:
                 raise AssertionError(f"Unknown behavior: {unknown}")
