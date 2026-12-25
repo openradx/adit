@@ -549,7 +549,8 @@ DICOM_TASK_LINEAR_WAIT = 120  # Add 2 minutes per retry
 # How long to wait in seconds before killing a dicom task that is not finished yet
 DICOM_TASK_PROCESS_TIMEOUT = 60 * 20  # 20 minutes
 
-# How often to check the database if the DICOM task should be canceled
+# How often to check if a running DICOM task should be canceled (in memory; Procrastinate
+# itself listens for abort requests in the database)
 DICOM_TASK_CANCELED_MONITOR_INTERVAL = 10  # 10 seconds
 
 # The maximum number of batch queries a normal user can process in one job
