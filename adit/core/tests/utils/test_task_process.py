@@ -184,6 +184,10 @@ def test_nothing_is_left_behind_when_the_worker_gets_killed(tmp_path: Path):
 @pytest.mark.django_db(transaction=True)
 def test_worker_removes_temporary_files_before_it_exits(tmp_path: Path):
     task = _create_task("hang")
+    # Without waiting for it the worker would be gone long before
+    slow_rm = tmp_path / "rm"
+    slow_rm.write_text('#!/bin/sh\nsleep 2\nexec /bin/rm "$@"\n')
+    slow_rm.chmod(0o755)
     script = (
         "import django; django.setup()\n"
         "from adit.core.utils.task_process import start_dicom_task_process\n"
@@ -195,14 +199,11 @@ def test_worker_removes_temporary_files_before_it_exits(tmp_path: Path):
         [sys.executable, "-c", script],
         stdin=subprocess.PIPE,
         text=True,
-        env=os.environ | {"TMPDIR": str(tmp_path)},
+        env=os.environ | {"TMPDIR": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"},
     )
     try:
         _wait_until(lambda: _is_hanging(task))
         [temp_dir] = tmp_path.glob("adit_task_*")
-        # Enough files that their removal takes a while
-        for i in range(5000):
-            (temp_dir / f"{i}.dcm").touch()
 
         worker.communicate("\n", timeout=30)
 

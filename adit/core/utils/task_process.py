@@ -73,8 +73,9 @@ def _start_cleanup(temp_dir: str, process_gone: Connection, worker_runs: Connect
     This is done by a helper process, as the worker may get killed, too.
     """
     for cleanup in list(_cleanups):
-        if cleanup.poll() is not None:
-            _cleanups.pop(cleanup).close()
+        # Another thread may start a task at the same time and remove it first
+        if cleanup.poll() is not None and (finished := _cleanups.pop(cleanup, None)):
+            finished.close()
 
     cleanup = subprocess.Popen(
         # Reading ends when the process is gone
