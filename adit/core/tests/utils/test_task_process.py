@@ -213,6 +213,36 @@ def test_worker_removes_temporary_files_before_it_exits(tmp_path: Path):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_worker_can_exit_after_the_fork_server_died(tmp_path: Path):
+    # The running process looks finished to the worker, so multiprocessing doesn't end it
+    task = _create_task("hang")
+    script = (
+        "import django; django.setup()\n"
+        "import os, signal\n"
+        "from multiprocessing import forkserver\n"
+        "from adit.core.utils.task_process import start_dicom_task_process\n"
+        f"future = start_dicom_task_process({MODEL_LABEL!r}, {task.pk})\n"
+        "input()\n"
+        "os.kill(forkserver._forkserver._forkserver_pid, signal.SIGKILL)\n"
+    )
+    worker = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        text=True,
+        env=os.environ | {"TMPDIR": str(tmp_path)},
+    )
+    try:
+        _wait_until(lambda: _is_hanging(task))
+
+        worker.communicate("\n", timeout=20)
+
+        assert not list(tmp_path.glob("adit_task_*"))
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+@pytest.mark.django_db(transaction=True)
 def test_process_ends_when_canceled_after_its_fork_server_died(mocker: MockerFixture):
     # Without its fork server the process looks finished to the worker, so pebble doesn't
     # kill it

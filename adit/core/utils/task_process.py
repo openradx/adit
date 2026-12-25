@@ -15,7 +15,7 @@ import os
 import subprocess
 import tempfile
 import threading
-from multiprocessing.connection import Connection
+from multiprocessing.connection import Connection, wait
 from multiprocessing.util import Finalize
 from typing import TYPE_CHECKING, cast
 
@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 PRELOAD_MODULE = "adit.core.forkserver_preload"
 
-_cleanups: set[subprocess.Popen] = set()
+# The helper processes, each with the connection that keeps its task process running
+_cleanups: dict[subprocess.Popen, Connection] = {}
 
 
 def start_dicom_task_process(
@@ -53,37 +54,43 @@ def start_dicom_task_process(
     temp_dir = tempfile.mkdtemp(prefix="adit_task_")
     # Only the process keeps the write end open, so the read end tells when it is gone
     process_gone, process_alive = context.Pipe(duplex=False)
-    with process_alive:
+    # The other way round for the process, only the worker keeps the write end open
+    worker_exits, worker_runs = context.Pipe(duplex=False)
+    with process_alive, worker_exits:
         with process_gone:
-            _start_cleanup(temp_dir, process_gone)
+            _start_cleanup(temp_dir, process_gone, worker_runs)
         return cast(
             ProcessFuture,
-            run_in_process(_process_dicom_task)(model_label, task_id, temp_dir, process_alive),
+            run_in_process(_process_dicom_task)(
+                model_label, task_id, temp_dir, process_alive, worker_exits
+            ),
         )
 
 
-def _start_cleanup(temp_dir: str, process_gone: Connection) -> None:
+def _start_cleanup(temp_dir: str, process_gone: Connection, worker_runs: Connection) -> None:
     """Remove the images a killed process left behind, as it can't clean up itself.
 
     This is done by a helper process, as the worker may get killed, too.
     """
     for cleanup in list(_cleanups):
         if cleanup.poll() is not None:
-            _cleanups.discard(cleanup)
+            _cleanups.pop(cleanup).close()
 
-    _cleanups.add(
-        subprocess.Popen(
-            # Reading ends when the process is gone
-            ["sh", "-c", 'cat; rm -rf "$1"', "sh", temp_dir],
-            stdin=process_gone.fileno(),
-            # Not interrupted together with the worker by Ctrl+C
-            start_new_session=True,
-        )
+    cleanup = subprocess.Popen(
+        # Reading ends when the process is gone
+        ["sh", "-c", 'cat; rm -rf "$1"', "sh", temp_dir],
+        stdin=process_gone.fileno(),
+        # Not interrupted together with the worker by Ctrl+C
+        start_new_session=True,
     )
+    _cleanups[cleanup] = worker_runs
 
 
 def _wait_for_cleanups() -> None:
-    for cleanup in list(_cleanups):
+    # A process whose fork server died looks finished, so multiprocessing hasn't ended it
+    for worker_runs in _cleanups.values():
+        worker_runs.close()
+    for cleanup in _cleanups:
         cleanup.wait()
 
 
@@ -93,10 +100,14 @@ Finalize(None, _wait_for_cleanups, exitpriority=-1)
 
 
 def _process_dicom_task(
-    model_label: str, task_id: int, temp_dir: str, process_alive: Connection
+    model_label: str,
+    task_id: int,
+    temp_dir: str,
+    process_alive: Connection,
+    worker_exits: Connection,
 ) -> "ProcessingResult":
     tempfile.tempdir = temp_dir
-    _exit_when_worker_is_gone()
+    _exit_with_worker(worker_exits)
 
     # Already loaded in a child of the fork server, unless preloading failed. The fork
     # server ignores an ImportError, here it is raised and reported to the worker.
@@ -112,17 +123,18 @@ def _process_dicom_task(
     return processor.process()
 
 
-def _exit_when_worker_is_gone() -> None:
+def _exit_with_worker(worker_exits: Connection) -> None:
     """Don't outlive a killed worker, whose task gets revived and run again.
 
     The parent of this process is the fork server, which stays alive as long as one of its
-    children does. So watch the worker itself.
+    children does. So watch the worker itself. The sentinel is also ready when the worker
+    drops its last reference to this process, the connection already when it exits.
     """
     worker = multiprocessing.parent_process()
     assert worker
 
     def watch() -> None:
-        worker.join()
+        wait([worker.sentinel, worker_exits])
         os._exit(1)
 
     threading.Thread(target=watch, name="worker-watchdog", daemon=True).start()
