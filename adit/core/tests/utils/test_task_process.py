@@ -13,6 +13,7 @@ from typing import cast
 
 import pebble.common
 import pytest
+from pebble.common.process import launch_process
 from procrastinate import JobContext
 from procrastinate.contrib.django.models import ProcrastinateJob
 from pytest_mock import MockerFixture
@@ -105,14 +106,20 @@ def test_error_keeps_its_type_and_message(behavior: str, error_type: type, messa
 
 @pytest.mark.django_db(transaction=True)
 def test_run_dicom_task_kills_the_process_on_timeout(settings, mocker: MockerFixture):
-    # Make sure the fork server runs, as its start counts towards the timeout
-    start_dicom_task_process(MODEL_LABEL, _create_task("succeed").pk).result()
     task = _create_task("hang")
-    launch_process = mocker.spy(pebble.common, "launch_process")
+    processes = []
 
-    _run_dicom_task(_make_context(settings, lambda: False), MODEL_LABEL, task.pk, process_timeout=2)
+    def launch_and_wait(*args, **kwargs):
+        processes.append(launch_process(*args, **kwargs))
+        # The timeout starts afterwards. Before it hangs, SIGTERM would end the process.
+        _wait_until(lambda: _is_hanging(task))
+        return processes[0]
 
-    process = launch_process.spy_return
+    mocker.patch.object(pebble.common, "launch_process", launch_and_wait)
+
+    _run_dicom_task(_make_context(settings, lambda: False), MODEL_LABEL, task.pk, process_timeout=1)
+
+    [process] = processes
     assert process.exitcode == -signal.SIGKILL
     assert not _is_running(process.pid)
     task.refresh_from_db()
