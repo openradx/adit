@@ -1,4 +1,5 @@
 import signal
+import tempfile
 import time
 
 from ...errors import DicomError, IncompleteFetchError, RetriableDicomError
@@ -40,6 +41,7 @@ class ExampleProcessor(DicomTaskProcessor):
             case "hang":
                 # Only SIGKILL ends it
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                tempfile.mkdtemp(prefix="adit_")
                 self.dicom_task.message = HANGING_MESSAGE
                 self.dicom_task.save()
                 while True:

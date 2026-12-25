@@ -2,10 +2,12 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from concurrent import futures
 from multiprocessing import forkserver
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -135,7 +137,21 @@ def test_run_dicom_task_kills_the_process_on_cancel(settings, mocker: MockerFixt
 
 
 @pytest.mark.django_db(transaction=True)
-def test_nothing_is_left_behind_when_the_worker_gets_killed():
+def test_temporary_files_of_a_killed_process_are_removed(mocker: MockerFixture):
+    task = _create_task("hang")
+    mkdtemp = mocker.spy(tempfile, "mkdtemp")
+    future = start_dicom_task_process(MODEL_LABEL, task.pk, timeout=30)
+    temp_dir = Path(mkdtemp.spy_return)
+    _wait_until(lambda: _is_hanging(task))
+    assert list(temp_dir.iterdir())
+
+    future.cancel()
+
+    _wait_until(lambda: not temp_dir.exists())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_nothing_is_left_behind_when_the_worker_gets_killed(tmp_path: Path):
     task = _create_task("hang")
     script = (
         "import django; django.setup()\n"
@@ -143,10 +159,15 @@ def test_nothing_is_left_behind_when_the_worker_gets_killed():
         f"start_dicom_task_process({MODEL_LABEL!r}, {task.pk}).result()\n"
     )
     worker = subprocess.Popen(
-        [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=os.environ | {"TMPDIR": str(tmp_path)},
     )
     try:
         _wait_until(lambda: _is_hanging(task))
+        assert list(tmp_path.glob("adit_task_*/*"))
     finally:
         worker.kill()
 
@@ -154,6 +175,7 @@ def test_nothing_is_left_behind_when_the_worker_gets_killed():
     # they are gone as well
     output, _ = worker.communicate(timeout=10)
 
+    assert not list(tmp_path.glob("adit_task_*"))
     # The process also has its logging set up
     assert f"Start processing of {task}." in output
 

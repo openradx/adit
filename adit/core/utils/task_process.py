@@ -12,7 +12,10 @@ import importlib
 import logging
 import multiprocessing
 import os
+import shutil
+import tempfile
 import threading
+from multiprocessing.connection import Connection, wait
 from typing import TYPE_CHECKING, cast
 
 from adit_radis_shared.telemetry import (
@@ -43,11 +46,35 @@ def start_dicom_task_process(
     run_in_process = concurrent.process(  # pyright: ignore[reportCallIssue]
         timeout=timeout, daemon=True, context=context
     )
-    return cast(ProcessFuture, run_in_process(_process_dicom_task)(model_label, task_id))
+
+    temp_dir = tempfile.mkdtemp(prefix="adit_task_")
+    # Only the process keeps the write end open, so the read end tells when it is gone
+    process_gone, process_alive = context.Pipe(duplex=False)
+    threading.Thread(
+        target=_remove_temp_dir, args=(temp_dir, process_gone), name="temp-dir-cleanup", daemon=True
+    ).start()
+    with process_alive:
+        return cast(
+            ProcessFuture,
+            run_in_process(_process_dicom_task)(model_label, task_id, temp_dir, process_alive),
+        )
 
 
-def _process_dicom_task(model_label: str, task_id: int) -> "ProcessingResult":
-    _exit_when_worker_is_gone()
+def _remove_temp_dir(temp_dir: str, process_gone: Connection) -> None:
+    """Remove the images a killed process left behind, as it can't clean up itself."""
+    with process_gone:
+        wait([process_gone])
+    try:
+        shutil.rmtree(temp_dir)
+    except OSError:
+        logger.exception("Could not remove the temporary folder %s.", temp_dir)
+
+
+def _process_dicom_task(
+    model_label: str, task_id: int, temp_dir: str, process_alive: Connection
+) -> "ProcessingResult":
+    tempfile.tempdir = temp_dir
+    _exit_when_worker_is_gone(temp_dir)
 
     # Already loaded in a child of the fork server, unless preloading failed. The fork
     # server ignores an ImportError, here it is raised and reported to the worker.
@@ -63,7 +90,7 @@ def _process_dicom_task(model_label: str, task_id: int) -> "ProcessingResult":
     return processor.process()
 
 
-def _exit_when_worker_is_gone() -> None:
+def _exit_when_worker_is_gone(temp_dir: str) -> None:
     """Don't outlive a killed worker, whose task gets revived and run again.
 
     The parent of this process is the fork server, which stays alive as long as one of its
@@ -74,6 +101,7 @@ def _exit_when_worker_is_gone() -> None:
 
     def watch() -> None:
         worker.join()
+        shutil.rmtree(temp_dir, ignore_errors=True)
         os._exit(1)
 
     threading.Thread(target=watch, name="worker-watchdog", daemon=True).start()
