@@ -7,6 +7,7 @@ from io import BytesIO
 import requests
 from dicomweb_client import DICOMwebClient, session_utils
 from pydicom import Dataset
+from urllib3.exceptions import ReadTimeoutError
 
 # (connect, read) timeout in seconds of an upload. The server only responds after it has
 # forwarded all images to the PACS, which can take a lot longer than the default of 20 seconds.
@@ -169,8 +170,10 @@ class AditClient:
                 assert err.response is not None
                 if err.response.status_code not in STORE_RETRIABLE_STATUS_CODES:
                     raise
-            except requests.ConnectionError:
-                pass
+            except requests.ConnectionError as err:
+                # Requests raises a read timeout in the middle of the response as ConnectionError
+                if err.args and isinstance(err.args[0], ReadTimeoutError):
+                    raise
             time.sleep(2**attempt)
         return dicomweb_client.store_instances(images)
 

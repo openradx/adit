@@ -10,6 +10,7 @@ dependencies = [
     { name = "dicomweb-client" },
     { name = "pydicom" },
     { name = "requests" },
+    { name = "urllib3" },
 ]
 
 [package.metadata]
@@ -18,6 +19,7 @@ requires-dist = [
     { name = "dicomweb-client", specifier = ">=0.60.0" },
     { name = "pydicom", specifier = ">=2.4.4" },
     { name = "requests", specifier = ">=2.32.3" },
+    { name = "urllib3", specifier = ">=2.2.2" },
 ]
 
 [[package]]

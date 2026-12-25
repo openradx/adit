@@ -1,4 +1,5 @@
 import io
+import re
 from collections.abc import AsyncIterator
 
 from django.http import HttpRequest
@@ -8,6 +9,9 @@ from pydicom.errors import InvalidDicomError
 from rest_framework.exceptions import NotAcceptable, ParseError
 
 from adit.core.utils.dicom_utils import read_dataset
+
+# What may follow the boundary in a delimiter line: the marker of the closing boundary and padding
+DELIMITER_SUFFIX = re.compile(rb"(--)?[ \t]*")
 
 
 async def parse_request_in_chunks(
@@ -32,29 +36,43 @@ async def parse_request_in_chunks(
 
     while True:
         idx = buffer.find(delimiter, search_start)
-        end = idx + len(delimiter)
+        is_closing = False
+        suffix_end = len(buffer)
 
-        # The two bytes after the boundary are needed to detect the closing one.
-        if idx == -1 or len(buffer) < end + 2:
-            # Do not search the same bytes again when more data arrives, otherwise the
-            # runtime is quadratic in the size of a part.
-            search_start = idx if idx != -1 else max(0, len(buffer) - len(delimiter) + 1)
+        if idx != -1:
+            suffix = DELIMITER_SUFFIX.match(buffer, idx + len(delimiter))
+            assert suffix is not None  # The pattern also matches an empty suffix
+            is_closing = suffix[1] is not None
+            suffix_end = suffix.end()
+
+        line_end = bytes(buffer[suffix_end : suffix_end + 2])
+        if line_end in (b"", b"\r", b"-"):  # We need more data to find or check the delimiter
             chunk: bytes = request.read(chunk_size)
-            if not chunk:
+            if chunk:
+                # Do not search the same bytes again, otherwise the runtime is quadratic in the
+                # size of a part.
+                search_start = idx if idx != -1 else max(0, len(buffer) - len(delimiter) + 1)
+                buffer += chunk
+                continue
+
+            # The line break after the closing boundary is optional at the end of the body.
+            if not is_closing or line_end:
                 raise ParseError(
                     "Incomplete multipart request: the body ended before the closing boundary."
                 )
-            buffer += chunk
+        elif line_end != b"\r\n":
+            # The image itself contains these bytes, as a delimiter must fill the whole line.
+            search_start = idx + 1
             continue
 
         if not is_preamble:
             yield _get_dicom_from_part(bytes(buffer[:idx]))
         is_preamble = False
 
-        if buffer[end : end + 2] == b"--":
+        if is_closing:
             return
 
-        del buffer[:end]
+        del buffer[:suffix_end]
         search_start = 0
 
 

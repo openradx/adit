@@ -1,6 +1,6 @@
 import pytest
 import requests
-from adit_client.client import AditClient
+from adit_client.client import STORE_TIMEOUT, AditClient
 from adit_client.utils.testing_helpers import create_admin_with_group_and_token
 from dicomweb_client import DICOMwebClient
 from pydicom import Dataset
@@ -8,6 +8,8 @@ from pydicom.dataset import FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 from pytest_django.live_server_helper import LiveServer
 from pytest_mock import MockerFixture
+from urllib3 import HTTPConnectionPool
+from urllib3.exceptions import ReadTimeoutError
 
 from adit.core.models import DicomServer
 
@@ -47,7 +49,8 @@ def _mock_post(mocker: MockerFixture, outcomes: list[requests.Response | Excepti
     """Let the POST requests end with the given outcomes and return the bodies they sent."""
     bodies: list[bytes] = []
 
-    def post(url, data, **kwargs):
+    def post(url, data, timeout, **kwargs):
+        assert timeout == STORE_TIMEOUT
         bodies.append(b"".join(data))
         outcome = outcomes[len(bodies) - 1]
         if isinstance(outcome, Exception):
@@ -91,6 +94,11 @@ def test_store_images_accepts_iterator_on_retry(mocker: MockerFixture):
         (_make_response(503), requests.HTTPError, 5),
         (_make_response(400), requests.HTTPError, 1),
         (requests.ReadTimeout(), requests.ReadTimeout, 1),
+        (
+            requests.ConnectionError(ReadTimeoutError(HTTPConnectionPool("x"), "/", "Timeout")),
+            requests.ConnectionError,
+            1,
+        ),
     ],
 )
 def test_store_images_raises_when_upload_fails(

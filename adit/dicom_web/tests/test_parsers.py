@@ -165,6 +165,38 @@ async def test_parses_boundary_followed_by_other_parameters(content_type: str):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chunk_size", [1, 7, 1024 * 1024])
+@pytest.mark.parametrize(
+    "lookalike", [b"\r\n--B--X", b"\r\n--BXY", b"\r\n--B-", b"\r\n--B \rX", b"\r\n--B\r\r\n--BB"]
+)
+async def test_keeps_image_data_that_looks_like_a_delimiter(lookalike: bytes, chunk_size: int):
+    datasets = [_make_dataset(f"1.2.{i}") for i in range(3)]
+    datasets[0].EncapsulatedDocument = b"A" * 50 + lookalike + b"A" * (50 - len(lookalike) % 2)
+    request = FakeRequest(_build_multipart_body(datasets, "B"), 'multipart/related; boundary="B"')
+
+    results = await _collect(request, chunk_size=chunk_size)
+
+    assert [str(ds.SOPInstanceUID) for ds in results] == ["1.2.0", "1.2.1", "1.2.2"]
+    assert results[0].EncapsulatedDocument.count(lookalike) == 1
+    assert len(results[0].EncapsulatedDocument) >= 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunk_size", [1, 1024 * 1024])
+@pytest.mark.parametrize("epilogue", [b"", b" \t", b"\r\n", b" \r\nepilogue"])
+async def test_accepts_padding_and_epilogue(epilogue: bytes, chunk_size: int):
+    datasets = [_make_dataset(f"1.2.{i}") for i in range(2)]
+    body = _build_multipart_body(datasets, "B").rstrip(b"\r\n")
+    assert body.endswith(b"--B--")
+    body = body.replace(b"--B\r\n", b"--B \t\r\n") + epilogue
+    request = FakeRequest(body, "multipart/related; boundary=B")
+
+    results = await _collect(request, chunk_size=chunk_size)
+
+    assert [str(ds.SOPInstanceUID) for ds in results] == ["1.2.0", "1.2.1"]
+
+
+@pytest.mark.asyncio
 async def test_streaming_across_small_chunks():
     """A boundary split across several ``read`` calls must still be detected."""
     ds = _make_dataset("4.5.6")
