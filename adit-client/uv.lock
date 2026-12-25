@@ -9,6 +9,7 @@ dependencies = [
     { name = "dicognito" },
     { name = "dicomweb-client" },
     { name = "pydicom" },
+    { name = "requests" },
 ]
 
 [package.metadata]
@@ -16,6 +17,7 @@ requires-dist = [
     { name = "dicognito", specifier = ">=0.17.0" },
     { name = "dicomweb-client", specifier = ">=0.60.0" },
     { name = "pydicom", specifier = ">=2.4.4" },
+    { name = "requests", specifier = ">=2.32.3" },
 ]
 
 [[package]]

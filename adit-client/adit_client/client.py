@@ -1,10 +1,18 @@
 import importlib.metadata
 import os
+import time
 from collections.abc import Iterator
 from io import BytesIO
 
+import requests
 from dicomweb_client import DICOMwebClient, session_utils
 from pydicom import Dataset
+
+# (connect, read) timeout in seconds of an upload. The server only responds after it has
+# forwarded all images to the PACS, which can take a lot longer than the default of 20 seconds.
+STORE_TIMEOUT = (20, 600)
+STORE_MAX_ATTEMPTS = 5
+STORE_RETRIABLE_STATUS_CODES = (408, 429, 503, 504)
 
 
 class AditClient:
@@ -147,7 +155,23 @@ class AditClient:
 
     def store_images(self, ae_title: str, images: list[Dataset]) -> Dataset:
         """Store images."""
-        return self._create_dicom_web_client(ae_title).store_instances(images)
+        dicomweb_client = self._create_dicom_web_client(ae_title, timeout=STORE_TIMEOUT)
+
+        # DICOMwebClient sends larger uploads with a generator that is already exhausted when
+        # it retries the request, so that it would send an empty body. We must therefore retry
+        # on our own. A read timeout is not retried as the server may still be busy storing.
+        dicomweb_client.set_http_retry_params(retry=False)
+        for attempt in range(1, STORE_MAX_ATTEMPTS):
+            try:
+                return dicomweb_client.store_instances(images)
+            except requests.HTTPError as err:
+                assert err.response is not None
+                if err.response.status_code not in STORE_RETRIABLE_STATUS_CODES:
+                    raise
+            except requests.ConnectionError:
+                pass
+            time.sleep(2**attempt)
+        return dicomweb_client.store_instances(images)
 
     def retrieve_nifti_study(self, ae_title: str, study_uid: str) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a study."""
@@ -314,7 +338,9 @@ class AditClient:
             params["trial_protocol_name"] = self.trial_protocol_name
         return params
 
-    def _create_dicom_web_client(self, ae_title: str) -> DICOMwebClient:
+    def _create_dicom_web_client(
+        self, ae_title: str, timeout: float | tuple[float, float] = 20
+    ) -> DICOMwebClient:
         session = session_utils.create_session()
 
         if isinstance(self.verify, bool):
@@ -332,4 +358,5 @@ class AditClient:
                 "Authorization": f"Token {self.auth_token}",
                 "User-Agent": f"python-adit_client/{self.__version__}",
             },
+            timeout=timeout,
         )

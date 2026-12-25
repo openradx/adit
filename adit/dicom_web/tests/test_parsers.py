@@ -7,6 +7,7 @@ tests do not depend on any sample files or a running PACS.
 """
 
 import io
+import time
 from typing import cast
 
 import pytest
@@ -14,10 +15,10 @@ from django.http import HttpRequest
 from pydicom import Dataset
 from pydicom.dataset import FileMetaDataset
 from pydicom.uid import UID, ExplicitVRLittleEndian, generate_uid
-from rest_framework.exceptions import NotAcceptable
+from rest_framework.exceptions import NotAcceptable, ParseError
 
 from adit.core.utils.dicom_utils import write_dataset
-from adit.dicom_web.parsers import _get_dicom_from_part, parse_request_in_chunks
+from adit.dicom_web.parsers import parse_request_in_chunks
 
 
 def _make_dataset(sop_instance_uid: str = "1.2.3", patient_id: str = "P1") -> Dataset:
@@ -200,13 +201,90 @@ async def test_content_type_without_boundary_keyword_raises_not_acceptable():
         await _collect(request)
 
 
+@pytest.mark.asyncio
+async def test_part_without_header_raises_parse_error():
+    request = FakeRequest(b"--B\r\nno header\r\n--B--\r\n", _content_type("B"))
+
+    with pytest.raises(ParseError, match="without header"):
+        await _collect(request)
+
+
 # ---------------------------------------------------------------------------
-# _get_dicom_from_part: sentinel / boundary-marker handling
+# No silent data loss
 # ---------------------------------------------------------------------------
+
+
+def _make_image(pixel_data: bytes, sop_instance_uid: str = "1.2.3") -> Dataset:
+    ds = _make_dataset(sop_instance_uid)
+    ds.Rows = 1
+    ds.Columns = 1
+    ds.BitsAllocated = 8
+    ds.BitsStored = 8
+    ds.HighBit = 7
+    ds.PixelRepresentation = 0
+    ds.SamplesPerPixel = 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.PixelData = pixel_data
+    return ds
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("part", [b"", b"--", b"\r\n", b"--\r\n", b"--\r\nepilogue"])
-async def test_get_dicom_from_part_ignores_sentinels(part):
-    """Empty parts and boundary markers must be skipped (return None)."""
-    assert await _get_dicom_from_part(part) is None
+async def test_empty_body_raises_parse_error():
+    """A client that retries with an exhausted generator sends an empty body.
+
+    This must not look like a successful upload of zero images.
+    """
+    with pytest.raises(ParseError, match="Incomplete"):
+        await _collect(FakeRequest(b"", _content_type("B")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [4, 5, 100, 1000])
+async def test_truncated_body_raises_parse_error(missing: int):
+    """The complete parts are parsed, but the truncated one is never returned."""
+    datasets = [_make_image(b"\x01" * 2000, f"1.2.{i}") for i in range(2)]
+    # Without the last 4 bytes ("--" and the line break) the last boundary is no closing one.
+    body = _build_multipart_body(datasets, "B")[:-missing]
+
+    results: list[Dataset] = []
+    with pytest.raises(ParseError, match="Incomplete"):
+        request = cast(HttpRequest, FakeRequest(body, _content_type("B")))
+        async for ds in parse_request_in_chunks(request, chunk_size=64):
+            results.append(ds)
+
+    assert [str(ds.SOPInstanceUID) for ds in results] == ["1.2.0"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail", [b"  ", b"\r\n", b"\r\n\n ", b"\t\x0b"])
+async def test_keeps_trailing_whitespace_bytes_of_pixel_data(tail: bytes):
+    pixel_data = b"\x01" * 100 + tail
+    body = _build_multipart_body([_make_image(pixel_data)], "B")
+
+    results = await _collect(FakeRequest(body, _content_type("B")))
+
+    assert [ds.PixelData for ds in results] == [pixel_data]
+
+
+@pytest.mark.asyncio
+async def test_boundary_inside_of_binary_data_is_no_delimiter():
+    """Only a boundary at the start of a line separates parts."""
+    pixel_data = b"\x01\x01--B\x01\x01\x01"
+    body = _build_multipart_body([_make_image(pixel_data)], "B")
+
+    results = await _collect(FakeRequest(body, _content_type("B")))
+
+    assert [ds.PixelData for ds in results] == [pixel_data]
+
+
+@pytest.mark.asyncio
+async def test_runtime_is_linear_in_part_size():
+    """Searching the whole buffer again for every chunk takes minutes here."""
+    pixel_data = b"\x01" * (32 * 1024 * 1024)
+    body = _build_multipart_body([_make_image(pixel_data)], "B" * 36)
+
+    start = time.monotonic()
+    results = await _collect(FakeRequest(body, _content_type("B" * 36)), chunk_size=512)
+
+    assert len(results) == 1
+    assert time.monotonic() - start < 10

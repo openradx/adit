@@ -1,7 +1,11 @@
 import pytest
+import requests
 from adit_client.client import AditClient
 from adit_client.utils.testing_helpers import create_admin_with_group_and_token
 from dicomweb_client import DICOMwebClient
+from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 from pytest_django.live_server_helper import LiveServer
 from pytest_mock import MockerFixture
 
@@ -18,6 +22,75 @@ def test_store_study(live_server: LiveServer, mocker: MockerFixture):
 
     result = client.store_images("ORTHANC1", [])
     assert len(result.FailedSOPSequence) == 0
+
+
+def _make_large_image() -> Dataset:
+    """An image that is larger than the chunk size of DICOMwebClient (1 MB)."""
+    ds = Dataset()
+    ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.7"
+    ds.SOPInstanceUID = generate_uid()
+    ds.EncapsulatedDocument = b"x" * 2_000_000
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    return ds
+
+
+def _make_response(status_code: int, content: bytes = b"") -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = content
+    response.headers["Content-Type"] = "application/dicom+json"
+    return response
+
+
+def _mock_post(mocker: MockerFixture, outcomes: list[requests.Response | Exception]) -> list[bytes]:
+    """Let the POST requests end with the given outcomes and return the bodies they sent."""
+    bodies: list[bytes] = []
+
+    def post(url, data, **kwargs):
+        bodies.append(b"".join(data))
+        outcome = outcomes[len(bodies) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    mocker.patch("requests.Session.post", side_effect=post)
+    mocker.patch("time.sleep")
+    return bodies
+
+
+@pytest.mark.parametrize("failure", [_make_response(503), requests.ConnectionError()])
+def test_store_images_sends_all_images_again_on_retry(mocker: MockerFixture, failure):
+    success = _make_response(200, b'{"00081198": {"vr": "SQ", "Value": []}}')
+    bodies = _mock_post(mocker, [failure, failure, success])
+
+    result = AditClient("http://localhost", "token").store_images(
+        "ORTHANC1", [_make_large_image(), _make_large_image()]
+    )
+
+    assert len(result.FailedSOPSequence) == 0
+    assert len(bodies) == 3
+    assert len(bodies[0]) > 4_000_000
+    assert bodies[0] == bodies[1] == bodies[2]
+
+
+@pytest.mark.parametrize(
+    ("failure", "error", "attempts"),
+    [
+        (_make_response(503), requests.HTTPError, 5),
+        (_make_response(400), requests.HTTPError, 1),
+        (requests.ReadTimeout(), requests.ReadTimeout, 1),
+    ],
+)
+def test_store_images_raises_when_upload_fails(
+    mocker: MockerFixture, failure, error: type[Exception], attempts: int
+):
+    bodies = _mock_post(mocker, [failure] * 5)
+
+    with pytest.raises(error):
+        AditClient("http://localhost", "token").store_images("ORTHANC1", [_make_large_image()])
+
+    assert len(bodies) == attempts
 
 
 # Each retrieve method of AditClient, the DICOMwebClient method it calls and its UIDs

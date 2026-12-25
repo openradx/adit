@@ -7,6 +7,7 @@ from os import PathLike
 from pathlib import Path
 from typing import NoReturn
 
+import requests
 from dicomweb_client import DICOMwebClient
 from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
@@ -214,9 +215,17 @@ class DicomWebConnector:
                     retriable_failures.append(ds.SOPInstanceUID)
                 else:
                     _handle_dicomweb_error(err, "STOW-RS")
+            except (requests.ConnectionError, requests.Timeout) as err:
+                logger.warning("STOW-RS of SOP instance %s failed: %s", ds.SOPInstanceUID, err)
+                retriable_failures.append(ds.SOPInstanceUID)
 
         if not self.server.dicomweb_stow_support:
             raise DicomError("DICOMweb STOW-RS is not supported by the server.")
+
+        # DICOMwebClient sends larger images with a generator that is already exhausted when it
+        # retries the request, so that it would send an empty body. We retry on our own anyway.
+        assert self.dicomweb_client
+        self.dicomweb_client.set_http_retry_params(retry=False)
 
         if isinstance(resource, list):  # resource is a list of datasets
             logger.debug("Sending STOW of %d datasets.", len(resource))

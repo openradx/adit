@@ -10,6 +10,7 @@ dependencies = [
     "dicognito>=0.17.0",
     "dicomweb-client>=0.60.0",
     "pydicom>=2.4.4",
+    "requests>=2.32.3",
 ]
 
 [build-system]
