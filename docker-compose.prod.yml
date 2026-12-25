@@ -68,10 +68,13 @@ services:
         ./manage.py bg_worker -q default
       "
 
+  # A killed container is started again with its old /tmp. So the workers and the receiver
+  # first remove the images that were left behind there.
   dicom_worker:
     <<: [*default-app, *after-init]
     command: >
       bash -c "
+        rm -rf /tmp/adit_task_* &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -q dicom
       "
@@ -82,6 +85,7 @@ services:
     <<: [*default-app, *after-init]
     command: >
       bash -c "
+        rm -rf /tmp/adit_task_* &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -q mass_transfer
       "
@@ -92,7 +96,12 @@ services:
     <<: [*default-app, *after-init]
     ports:
       - ${RECEIVER_PORT:-11112}:11112
-    command: ./manage.py receiver
+    # With exec the receiver itself gets the stop signal and can clean up
+    command: >
+      bash -c "
+        rm -rf /tmp/adit_receiver_* &&
+        exec ./manage.py receiver
+      "
 
   # Terminates TLS and distributes the requests to the web replicas, which can't
   # publish the same host port themselves.
