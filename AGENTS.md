@@ -84,6 +84,7 @@ Transfer operations follow a Job -> Task pattern:
 - Tasks define: source server, destination node, study selection, pseudonymization options
 - Status flow: `PENDING` -> `IN_PROGRESS` -> `SUCCESS`/`WARNING`/`FAILURE`
 - Background workers (Procrastinate) poll and process tasks from three queues: `default`, `dicom` and `mass_transfer`
+- Each DICOM task runs in its own child process (`adit/core/utils/task_process.py`), killed on timeout or cancel. A fork server with Django preloaded (`adit/core/forkserver_preload.py`) forks it, not the worker, so the child inherits nothing from the worker: mocks and changed settings don't reach it in tests, and preloaded code must not open a database connection or start a thread
 - Retries are two-level: Stamina retries each network call (`adit/core/utils/retry_config.py`, 5-10 attempts with exponential backoff, off via `ENABLE_STAMINA_RETRY=false`); Procrastinate retries the whole task on `RetriableDicomError` (`DICOM_TASK_MAX_ATTEMPTS=3`, linear wait 120 s + 120 s per retry, `adit/settings/base.py`)
 
 ### Job and Task Statuses

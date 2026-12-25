@@ -1,10 +1,8 @@
 import logging
-import multiprocessing
 import subprocess
 import traceback
 from concurrent import futures
 from time import sleep
-from typing import cast
 
 import pglock
 from django import db
@@ -22,7 +20,8 @@ from .utils.db_utils import ensure_db_connection
 from .utils.mail import send_mail_to_admins
 from .utils.model_utils import DICOM_JOB_POST_PROCESS_LOCK
 from .utils.recovery import sweep_stale_dicom_tasks
-from .utils.task_utils import get_dicom_processor, get_dicom_task
+from .utils.task_process import start_dicom_task_process
+from .utils.task_utils import get_dicom_task
 
 logger = logging.getLogger(__name__)
 
@@ -111,20 +110,6 @@ def _run_dicom_task(
 
     logger.info(f"Processing of {dicom_task} started.")
 
-    # The nested function relies on the Django setup and settings of this process,
-    # which only a forked child inherits; Python 3.14 starts children with forkserver
-    # by default on Linux. pebble reads the keyword "context" at runtime although its
-    # type hints call it "mp_context", which pebble would silently ignore.
-    @concurrent.process(  # pyright: ignore[reportCallIssue]
-        timeout=process_timeout, daemon=True, context=multiprocessing.get_context("fork")
-    )
-    def _process_dicom_task(model_label: str, task_id: int) -> ProcessingResult:
-        dicom_task = get_dicom_task(model_label, task_id)
-        processor = get_dicom_processor(dicom_task)
-
-        logger.info(f"Start processing of {dicom_task}.")
-        return processor.process()
-
     @concurrent.thread()
     def _monitor_task(context: JobContext, future: ProcessFuture) -> None:
         while not future.done():
@@ -134,7 +119,7 @@ def _run_dicom_task(
         db.close_old_connections()
 
     try:
-        future = cast(ProcessFuture, _process_dicom_task(model_label, task_id))
+        future = start_dicom_task_process(model_label, task_id, timeout=process_timeout)
         _monitor_task(context, future)
         result: ProcessingResult = future.result()
         dicom_task.status = result["status"]
