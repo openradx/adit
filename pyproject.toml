@@ -105,7 +105,7 @@ constraint-dependencies = ["autobahn<25.11.1"]
 
 [tool.uv.sources]
 adit-client = { path = "./adit-client", editable = true }
-adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", rev = "2806a5d3e8f2c9f491ea1466d7aaa436fb8a2ddc" }
+adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.30.0" }
 
 [tool.pyright]
 ignore = ["**/migrations", "**/*.ipynb"]
