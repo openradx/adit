@@ -21,7 +21,7 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 
 - `ENVIRONMENT=production`
 - Secrets: `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, `TOKEN_AUTHENTICATION_SALT`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN` (generate with `uv run cli generate-django-secret-key`, `generate-secure-password`, `generate-auth-token`)
-- Hosts: `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `SITE_DOMAIN`
+- Hosts: `DJANGO_ALLOWED_HOSTS` (must include `localhost`, as the health check uses it), `DJANGO_CSRF_TRUSTED_ORIGINS`, `SITE_DOMAIN`
 - DICOM: `CALLING_AE_TITLE`, `RECEIVER_AE_TITLE` (both required), `RECEIVER_PORT`
 - SSL: `SSL_SERVER_CERT_FILE`, `SSL_SERVER_KEY_FILE`, `SSL_SERVER_CHAIN_FILE` (`uv run cli generate-certificate-chain` builds the chain from your CA-signed certificate)
 - Email: `DJANGO_EMAIL_URL`, `DJANGO_SERVER_EMAIL`, `DJANGO_ADMIN_EMAIL`, `SUPPORT_EMAIL`
@@ -30,8 +30,8 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 
 Optional tuning: `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_REPLICAS` (service scaling), `EXCLUDE_MODALITIES` (modalities skipped in pseudonymized web transfers, default `PR,SR`), `BACKUP_CRON`, `DICOM_TASK_STALLED_WORKER_GRACE_SECONDS` and `DICOM_TASK_SWEEP_CRON` (see [Worker Crash Recovery](#worker-crash-recovery)), `C_MOVE_REFETCH_ATTEMPTS`, `C_MOVE_REFETCH_MAX_MISSING_PERCENT` and `C_MOVE_FAIL_ON_INCOMPLETE` (re-fetching images a C-MOVE missed, up to which share of missing images, and whether a still incomplete download fails or only warns), `RECEIVER_SPOOL_TTL` and `RECEIVER_SPOOL_MAX_SIZE` (how long and up to which total size the receiver keeps C-MOVE images no worker took, e.g. while a worker restarts, on the Docker data disk; 0 disables it), `ADIT_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host).
 
-!!! warning "No quotes in .env"
-    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any.
+!!! warning "No quotes or variables in .env"
+    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any. Variables like `${HOME}` are not replaced, so write out the paths.
 
 ## Updating ADIT
 
@@ -47,7 +47,7 @@ Optional tuning: `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_
 10. **Disable maintenance mode**: Uncheck "Maintenance" in **Project settings** and save
 
 !!! danger "Do not remove the volumes"
-    `uv run cli compose-down -- -v` deletes the volumes including the database.
+    `uv run cli compose-down -- -v` deletes the volumes including the database. In production you must type the name of the stack to confirm it.
 
 ### Worker Crash Recovery
 
