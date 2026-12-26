@@ -67,7 +67,7 @@ uv run cli compose-up -- --watch  # restart containers (migrations run automatic
 
 **After pulling changes**:
 
-- Migrations run as part of the web container's startup command (`./manage.py migrate` in `docker-compose.dev.yml`), together with the example data setup
+- Migrations run in the one-shot `init` container (`./manage.py migrate` in `docker-compose.dev.yml`), together with the example data setup. The web container and the workers wait until it has succeeded; if it fails, see `docker logs adit_dev-init-1`
 - If containers fail to start due to dependency or image changes, rebuild them:
 
   ```terminal
