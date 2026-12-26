@@ -1,5 +1,5 @@
 x-app: &default-app
-  image: ${ADIT_IMAGE:-ghcr.io/openradx/adit:latest@sha256:cd55fffb0f1c65de2f521339d144171493316b1719b8827eb34fc0b5442015ba}
+  image: ${ADIT_IMAGE:-ghcr.io/openradx/adit:latest}
   volumes:
     - web_data:/var/www/web
   environment:
