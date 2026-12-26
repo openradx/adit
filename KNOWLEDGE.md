@@ -65,16 +65,15 @@ E: Release file for http://deb.debian.org/debian/dists/buster-updates/InRelease 
 
 Docker Compose does automatically set http_proxy, HTTP_PROXY, https_proxy,
 HTTPS_PROXY, no_proxy and NO_PROXY with the values specified in
-~/.docker/config.json. Unfortunately Docker Swarm does not set those value,
-but those can be set by using environment variables, e.g. using an env file.
+~/.docker/config.json.
+They can also be set by using environment variables, e.g. using an env file.
 The proxy variables by the env file do overwrite the settings of config.json.
 To make the proxy only available during building an image, but not when the
-container runs (in Compose as in Swarm this is never the case), then set proxy
+container runs (with Compose this is never the case), then set proxy
 in config.json, but explicitly reset them in the env file. This seems to be
 necessary as Playwright doesn't respect the no_proxy setup and may lead to
 strange errors during acceptance testing.
 See also <https://docs.docker.com/network/proxy/#configure-the-docker-client>
-and <https://forums.docker.com/t/docker-swarm-mode-not-picking-up-proxy-configuration/132233/8?u=medihack>
 
 ## Commands
 
@@ -104,21 +103,10 @@ and <https://forums.docker.com/t/docker-swarm-mode-not-picking-up-proxy-configur
 - docker volume ls -f "name=adit_dev-\*" # Show all volumes that begin with "adit_dev-"
 - docker volume rm $(docker volume ls -f "name=foobar-\*" -q) # Delete all volumes that begin with "foobar-", cave delete the \
 
-### Docker swarm commands
-
-- docker swarm init
-- docker swarm join --token TOKEN MANAGER_IP:2377 # Token from `docker swarm join-token worker` on a manager
-- docker node ls
-- uv run cli stack-deploy # Deploys docker-compose.base.yml + docker-compose.prod.yml, needs ENVIRONMENT=production in .env
-- docker stack ls
-- docker stack ps foobar
-- docker stack services foobar
-- docker stack rm foobar
-
 ## Deployment for production
 
-- Point SSL_SERVER_CERT_FILE and SSL_SERVER_KEY_FILE in .env to cert.pem and key.pem on the host, they get mounted into the web container as /etc/web/ssl/cert.pem and /etc/web/ssl/key.pem (see docker-compose.prod.yml)
-- After swapping the certificate files restart the web service (e.g. `uv run cli stack-deploy` again)
+- Point SSL_SERVER_CERT_FILE and SSL_SERVER_KEY_FILE in .env to cert.pem and key.pem on the host, they get mounted into the proxy container as /etc/caddy/ssl/cert.pem and /etc/caddy/ssl/key.pem (see docker-compose.prod.yml)
+- After swapping the certificate files restart the proxy (`docker restart adit_prod-proxy-1`)
 - Add the DICOM servers and folders
 
 ## Python

@@ -3,6 +3,7 @@ from adit_radis_shared.accounts.factories import UserFactory
 from django.test import Client
 from django.urls import reverse
 from procrastinate.contrib.django.models import ProcrastinateJob
+from pytest_django.fixtures import Settings
 
 from adit.core.models import DicomJob, DicomTask
 
@@ -110,8 +111,10 @@ class TestExampleTransferJobCancelView:
 
 class TestHealthView:
     @pytest.mark.django_db
-    def test_health_endpoint_returns_ok(self, client: Client):
+    def test_health_endpoint_returns_ok(self, client: Client, settings: Settings):
+        settings.PROJECT_VERSION = "1.2.3"
+
         response = client.get(reverse("health"))
 
         assert response.status_code == 200
-        assert response.json() == {"status": "ok"}
+        assert response.json() == {"status": "ok", "version": "1.2.3"}

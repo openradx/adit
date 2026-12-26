@@ -12,7 +12,7 @@ cd adit_prod
 uv sync
 cp ./example.env ./.env  # set ENVIRONMENT=production and adjust the variables (see below)
 uv run cli compose-pull  # pulls the Docker image (ADIT_IMAGE, default ghcr.io/openradx/adit:latest)
-uv run cli stack-deploy  # starts the Docker Swarm stack
+uv run cli compose-up  # starts the containers in the background
 ```
 
 ### Environment Variables
@@ -21,7 +21,7 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 
 - `ENVIRONMENT=production`
 - Secrets: `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, `TOKEN_AUTHENTICATION_SALT`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN` (generate with `uv run cli generate-django-secret-key`, `generate-secure-password`, `generate-auth-token`)
-- Hosts: `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `SITE_DOMAIN`
+- Hosts: `DJANGO_ALLOWED_HOSTS` (must include `localhost`, as the health check uses it), `DJANGO_CSRF_TRUSTED_ORIGINS`, `SITE_DOMAIN`
 - DICOM: `CALLING_AE_TITLE`, `RECEIVER_AE_TITLE` (both required), `RECEIVER_PORT`
 - SSL: `SSL_SERVER_CERT_FILE`, `SSL_SERVER_KEY_FILE`, `SSL_SERVER_CHAIN_FILE` (`uv run cli generate-certificate-chain` builds the chain from your CA-signed certificate)
 - Email: `DJANGO_EMAIL_URL`, `DJANGO_SERVER_EMAIL`, `DJANGO_ADMIN_EMAIL`, `SUPPORT_EMAIL`
@@ -30,8 +30,8 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 
 Optional tuning: `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_REPLICAS` (service scaling), `EXCLUDE_MODALITIES` (modalities skipped in pseudonymized web transfers, default `PR,SR`), `BACKUP_CRON`, `DICOM_TASK_STALLED_WORKER_GRACE_SECONDS` and `DICOM_TASK_SWEEP_CRON` (see [Worker Crash Recovery](#worker-crash-recovery)), `C_MOVE_REFETCH_ATTEMPTS`, `C_MOVE_REFETCH_MAX_MISSING_PERCENT` and `C_MOVE_FAIL_ON_INCOMPLETE` (re-fetching images a C-MOVE missed, up to which share of missing images, and whether a still incomplete download fails or only warns), `RECEIVER_SPOOL_TTL` and `RECEIVER_SPOOL_MAX_SIZE` (how long and up to which total size the receiver keeps C-MOVE images no worker took, e.g. while a worker restarts, on the Docker data disk; 0 disables it), `ADIT_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host).
 
-!!! warning "No quotes in .env"
-    Values must not be wrapped in quotes; Docker Swarm treats them as part of the value, and `stack-deploy` refuses to run when it finds any.
+!!! warning "No quotes or variables in .env"
+    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any. Variables like `${HOME}` are not replaced, so write out the paths. Comments must be on their own line: in `POSTGRES_PASSWORD=secret # comment` the comment becomes part of the password for some of the containers, and the database rejects it.
 
 ## Updating ADIT
 
@@ -39,16 +39,41 @@ Optional tuning: `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_
 2. **Enable maintenance mode**: In Django Admin, **Common** → **Project settings**, check "Maintenance" and save
 3. **Navigate to the production folder** (e.g. `adit_prod`)
 4. **Backup database**: `uv run cli db-backup`
-5. **Remove stack**: `uv run cli stack-rm`
+5. **Stop the containers**: `uv run cli compose-down`
 6. **Pull latest changes**: `git pull origin main`
 7. **Update environment**: Compare `example.env` with your `.env` and add new or changed variables. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one
 8. **Pull Docker images**: `uv run cli compose-pull`
-9. **Deploy stack**: `uv run cli stack-deploy`
+9. **Start the containers**: `uv run cli compose-up` (returns when the migrations are done and the web service is healthy)
 10. **Disable maintenance mode**: Uncheck "Maintenance" in **Project settings** and save
+
+!!! danger "Do not remove the volumes"
+    `uv run cli compose-down -- -v` deletes the volumes including the database. In production you must type the name of the stack to confirm it.
 
 ### Worker Crash Recovery
 
 When a worker dies while a task is in progress, the task stays `In Progress` until a periodic sweep (every minute by default, `DICOM_TASK_SWEEP_CRON`; also at every worker start) puts it back to `Pending` once its worker has sent no heartbeat for `DICOM_TASK_STALLED_WORKER_GRACE_SECONDS` (30 s by default). No manual intervention is needed; a task that stays `In Progress` much longer than that means the worker is alive but blocked.
+
+## Migrating from Docker Swarm
+
+Earlier versions ran as a Docker Swarm stack. They now run with Docker Compose, which needs Docker Engine 25 and Docker Compose 2.30 or later. The volumes, and with them the database, are kept as long as `STACK_NAME` stays the same. Follow the update steps above with these differences:
+
+1. **Check the new image** before you stop anything: `docker pull ghcr.io/openradx/adit:latest`, then `docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' ghcr.io/openradx/adit:latest` must show a version newer than 0.53.0 (use your own image if you set `ADIT_IMAGE`). Older images don't work behind the new proxy, and the site would stay down.
+2. **Remove the Swarm stack** in step 5 with `docker stack rm adit_prod` (or `uv run cli stack-rm` before pulling the changes). If you set your own `STACK_NAME`, e.g. for a staging stack, use it instead of `adit_prod`, otherwise you stop the wrong stack. Wait until `docker ps` lists none of its containers anymore. Two PostgreSQL servers on the same volume would corrupt the database, so `compose-up` refuses to run while the Swarm stack is up.
+3. **Renew `docker-compose.override.yml`** from `docker-compose.override.yml.example` if you use the observability overlay. If `docker network inspect openradx-observability` shows an overlay network, it must be attachable (`"Attachable": true`), otherwise recreate it.
+4. **Clean up `.env`**: `WAIT_POSTGRES_TIMEOUT` is no longer used.
+5. **Check the proxy**: Unlike Swarm, Compose passes the proxies in `~/.docker/config.json` to the containers. Requests to DICOMweb servers then go through this proxy unless the host is excluded. If you don't want that, set the proxy variables in `.env` as described in `example.env`.
+6. **Adjust your own scripts** that address containers by name: `adit_prod_web.1.<id>` is now `adit_prod-web-1`.
+
+!!! note "Already pulled the changes?"
+    The running Swarm stack is not affected by the new files, so there is no need to go back. But the updated CLI no longer finds its containers: `db-backup` stops with "Web container is not running", `compose-down` does not stop the stack, and `stack-rm` no longer exists. Create the backup directly in the old web container, then continue with `docker stack rm adit_prod` as described above:
+
+    ```bash
+    docker exec --env DJANGO_SETTINGS_MODULE=adit.settings.production $(docker ps -q --filter label=com.docker.swarm.service.name=adit_prod_web | head -n1) ./manage.py dbbackup --clean -v 2
+    ```
+
+    If you set your own `STACK_NAME`, use it instead of `adit_prod`.
+
+On the first start Compose warns that the volumes were "not created by Docker Compose"; this is expected. When no other Swarm stack runs on the server, Swarm mode can be turned off with `docker swarm leave --force`.
 
 ## User and Group Management
 

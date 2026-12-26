@@ -1,115 +1,156 @@
 x-app: &default-app
-  image: ${ADIT_IMAGE:-ghcr.io/openradx/adit:latest@sha256:cd55fffb0f1c65de2f521339d144171493316b1719b8827eb34fc0b5442015ba}
+  image: ${ADIT_IMAGE:-ghcr.io/openradx/adit:latest}
   volumes:
     - web_data:/var/www/web
-    - ${SSL_SERVER_CERT_FILE:?}:/etc/web/ssl/cert.pem
-    - ${SSL_SERVER_KEY_FILE:?}:/etc/web/ssl/key.pem
   environment:
     DJANGO_SETTINGS_MODULE: adit.settings.production
     DJANGO_STATIC_ROOT: /var/www/web/static/
 
-x-deploy: &deploy
-  replicas: 1
-  restart_policy:
-    condition: on-failure
-    max_attempts: 3
+# Docker itself doesn't know depends_on: after a reboot of the host it starts all
+# containers at once. A container that can't reach the database yet exits and is
+# started again.
+x-after-init: &after-init
+  depends_on:
+    init:
+      condition: service_completed_successfully
+  restart: unless-stopped
 
 services:
   # We can't use those manage commands inside the web container in production because
   # the web service may have multiple replicas. So we make sure to only run them once
-  # and wait for it to be finished by the web service containers.
+  # and the other services wait until they succeeded.
   init:
     <<: *default-app
-    hostname: init.local
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py migrate &&
         ./manage.py collectstatic --no-input &&
         ./manage.py create_superuser &&
-        ./manage.py retry_stalled_jobs &&
-        ./manage.py ok_server --host 0.0.0.0 --port 8000
+        ./manage.py retry_stalled_jobs
       "
-    deploy:
-      <<: *deploy
 
   web:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     build:
       target: production
-    ports:
-      - ${WEB_HTTP_PORT:-80}:80
-      - ${WEB_HTTPS_PORT:-443}:443
-    command: >
-      bash -c "
-        wait-for-it -s init.local:8000 -t 300 &&
-        echo 'Starting web server ...' &&
-        daphne -b 0.0.0.0 -p 80 \\
-          -e ssl:443:privateKey=/etc/web/ssl/key.pem:certKey=/etc/web/ssl/cert.pem \\
-          adit.asgi:application
-      "
+    command: daphne -b 0.0.0.0 -p 8000 adit.asgi:application
+    # Runs the server as a child process, so that the health check can kill it
+    init: true
     healthcheck:
-      test: ["CMD", "curl", "-fk", "https://localhost/health/"]
+      # Docker doesn't restart unhealthy containers. So when the server accepts connections,
+      # but doesn't answer them (curl exits with 28) three times in a row, we kill it and the
+      # restart policy starts the container again.
+      # A redirect is an error too: an image that doesn't know the proxy redirects forever.
+      test: |
+        curl -f -L --max-redirs 0 -sS --noproxy '*' --max-time 25 -H 'X-Forwarded-Proto: https' http://localhost:8000/health/
+        code=$$?
+        hangs=0
+        if [ $$code -eq 28 ]; then
+          hangs=$$(($$(cat /tmp/hangs || echo 0) + 1))
+        fi
+        if [ $$hangs -ge 3 ]; then
+          echo 0 > /tmp/hangs
+          pkill -KILL -P 1
+        else
+          echo $$hangs > /tmp/hangs
+        fi
+        [ $$code -eq 0 ]
+      start_period: 60s
+      start_interval: 1s
     deploy:
-      <<: *deploy
       replicas: ${WEB_REPLICAS:-3}
 
   default_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -q default
       "
-    deploy:
-      <<: *deploy
 
+  # A killed container is started again with its old /tmp. So the workers and the receiver
+  # first remove the images that were left behind there.
   dicom_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
+        rm -rf /tmp/adit_task_* &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -q dicom
       "
     deploy:
-      <<: *deploy
       replicas: ${DICOM_WORKER_REPLICAS:-3}
 
   mass_transfer_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
+        rm -rf /tmp/adit_task_* &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -q mass_transfer
       "
     deploy:
-      <<: *deploy
       replicas: ${MASS_TRANSFER_WORKER_REPLICAS:-1}
 
   receiver:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     ports:
       - ${RECEIVER_PORT:-11112}:11112
-    command: ./manage.py receiver
-    deploy:
-      <<: *deploy
+    # With exec the receiver itself gets the stop signal and can clean up
+    command: >
+      bash -c "
+        rm -rf /tmp/adit_receiver_* &&
+        exec ./manage.py receiver
+      "
+
+  # Terminates TLS and distributes the requests to the web replicas, which can't
+  # publish the same host port themselves.
+  proxy:
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    # Not on a healthy web service, as that needs all of its replicas to be healthy
+    depends_on:
+      - web
+    ports:
+      - ${WEB_HTTP_PORT:-80}:80
+      - ${WEB_HTTPS_PORT:-443}:443
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      # The long syntax fails when a file is missing, the short one would create a folder
+      - type: bind
+        source: ${SSL_SERVER_CERT_FILE:?}
+        target: /etc/caddy/ssl/cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SSL_SERVER_KEY_FILE:?}
+        target: /etc/caddy/ssl/key.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Caddy only listens after it could load its config and the certificate
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
 
   postgres:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
-    deploy:
-      <<: *deploy
+    restart: unless-stopped
 
   orthanc1:
-    deploy:
-      <<: *deploy
+    restart: unless-stopped
 
   orthanc2:
-    deploy:
-      <<: *deploy
+    restart: unless-stopped
+
+configs:
+  caddyfile:
+    file: ./caddy/Caddyfile
 
 volumes:
   web_data:

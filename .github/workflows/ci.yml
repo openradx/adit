@@ -42,6 +42,7 @@ jobs:
           target: development
           load: true
           tags: |
+            adit_dev-init:latest
             adit_dev-web:latest
             adit_dev-default_worker:latest
             adit_dev-dicom_worker:latest

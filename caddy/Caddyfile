@@ -1,0 +1,39 @@
+{
+	admin off
+	auto_https off
+	servers {
+		# HTTP/3 needs a published UDP port, so don't advertise it
+		protocols h1 h2
+	}
+}
+
+(web) {
+	reverse_proxy {
+		# Resolves to all replicas of the web service
+		dynamic a {
+			name web
+			port 8000
+			refresh 5s
+		}
+		# Try another replica when one can't be reached
+		lb_try_duration 5s
+		fail_duration 10s
+		transport http {
+			dial_timeout 2s
+			# Must be shorter than the 60 s after which Daphne closes idle connections
+			keepalive 30s
+			# Docker may inject the HTTP proxy of the host into the containers
+			network_proxy none
+		}
+	}
+}
+
+# Django redirects to HTTPS (see DJANGO_SECURE_SSL_REDIRECT)
+:80 {
+	import web
+}
+
+:443 {
+	tls /etc/caddy/ssl/cert.pem /etc/caddy/ssl/key.pem
+	import web
+}

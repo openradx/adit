@@ -78,11 +78,7 @@ class Command(AsyncServerCommand):
             self.stdout.write(f"Using receiver directory: {tmpdir}")
             self._folder = Path(tmpdir)
 
-            # In Docker swarm mode the host "receiver" resolves to a virtual IP address as multiple
-            # replicas can be behind a service (each with its own real IP). So the virtual IP
-            # forwards the data to those read IPs. But we can't start a server on such an virtual
-            # IP inside the container. We could figure out the read hostname / IP or just
-            # use 0.0.0.0 to listen on all interfaces (what we do now).
+            # Listen on all interfaces as the container can be attached to multiple networks.
             self._store_scp = StoreScp(
                 folder=self._folder,
                 ae_title=settings.RECEIVER_AE_TITLE,
