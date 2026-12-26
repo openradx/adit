@@ -40,7 +40,7 @@ from .site import job_stats_collectors
 def health(request: HttpRequest) -> JsonResponse:
     """Return a simple response so external systems can verify the service is up."""
 
-    return JsonResponse({"status": "ok"})
+    return JsonResponse({"status": "ok", "version": settings.PROJECT_VERSION})
 
 
 @staff_member_required
