@@ -4,7 +4,7 @@
 #   service.name           = the stack name (e.g. adit_prod, adit_staging)
 #                            from OTEL_SERVICE_NAME=${STACK_NAME}
 #   service.component      = the compose service that emitted it
-#                            from SERVICE_COMPONENT, read by adit_radis_shared/telemetry.py
+#                            from SERVICE_COMPONENT in docker-compose.base.yml
 #   service.namespace      = openradx
 #   deployment.environment = production by default; change per stack (see below)
 #
@@ -44,36 +44,24 @@ networks:
 services:
   init:
     <<: *observability-net
-    environment:
-      <<: *observability-env
-      SERVICE_COMPONENT: init
+    environment: *observability-env
 
   web:
     <<: *observability-net
-    environment:
-      <<: *observability-env
-      SERVICE_COMPONENT: web
+    environment: *observability-env
 
   default_worker:
     <<: *observability-net
-    environment:
-      <<: *observability-env
-      SERVICE_COMPONENT: default_worker
+    environment: *observability-env
 
   dicom_worker:
     <<: *observability-net
-    environment:
-      <<: *observability-env
-      SERVICE_COMPONENT: dicom_worker
+    environment: *observability-env
 
   mass_transfer_worker:
     <<: *observability-net
-    environment:
-      <<: *observability-env
-      SERVICE_COMPONENT: mass_transfer_worker
+    environment: *observability-env
 
   receiver:
     <<: *observability-net
-    environment:
-      <<: *observability-env
-      SERVICE_COMPONENT: receiver
+    environment: *observability-env
