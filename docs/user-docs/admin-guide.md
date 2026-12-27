@@ -73,7 +73,7 @@ Earlier versions ran as a Docker Swarm stack. They now run with Docker Compose, 
 
     If you set your own `STACK_NAME`, use it instead of `adit_prod`.
 
-On the first start Compose warns that the volumes were "not created by Docker Compose"; this is expected. When no other Swarm stack runs on the server, Swarm mode can be turned off with `docker swarm leave --force`.
+On the first start Compose warns that the volumes were "not created by Docker Compose"; this is expected. Swarm mode can stay on, it doesn't affect Compose. Only turn it off with `docker swarm leave --force` when no other Swarm stack runs on the server and no overlay network is needed anymore. If `docker network inspect -f '{{ .Driver }}' openradx-observability` shows `overlay`, the observability network still needs Swarm mode.
 
 ## User and Group Management
 
