@@ -5,10 +5,12 @@ import json
 import logging
 import socket
 import struct
+import tempfile
 import threading
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import sleep
 
@@ -587,6 +589,64 @@ def test_c_move_images_of_other_fetches_do_not_extend_the_wait(
     # Assert: neither the wait for the confirmation nor the one for late images is extended
     timeout = settings.C_MOVE_DOWNLOAD_TIMEOUT if answer_sync else settings.C_MOVE_SYNC_TIMEOUT
     assert time.time() - start < 2 * timeout + 2
+
+
+@pytest.mark.django_db
+def test_c_move_removes_an_image_still_handled_when_the_fetch_ends(
+    settings: Settings, mocker: MockerFixture, tmp_path: Path
+):
+    # Arrange: handling the image takes longer than the wait for the confirmation. As the
+    # event loop has only one thread, nothing else handed over to a thread could start.
+    dicom_operator, association_mock, file_path, ds = _setup_c_move_operator(
+        settings, mocker, 17900
+    )
+    settings.C_MOVE_SYNC_TIMEOUT = 1
+    association_mock.send_c_find.return_value = DicomTestHelper.create_successful_c_find_responses(
+        [{"SOPInstanceUID": ds.SOPInstanceUID}]
+    )
+    transmit_server, loop = _start_transmit_server(17900)
+    mocker.patch.object(tempfile, "tempdir", str(tmp_path))
+
+    def create_loop_with_one_thread() -> asyncio.AbstractEventLoop:
+        consumer_loop = asyncio.new_event_loop()
+        consumer_loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        return consumer_loop
+
+    run = asyncio.run
+    mocker.patch.object(
+        asyncio,
+        "run",
+        side_effect=lambda main, **kwargs: run(
+            main, loop_factory=create_loop_with_one_thread, **kwargs
+        ),
+    )
+
+    def send_c_move(*args, **kwargs):
+        publish = transmit_server.publish_file(
+            ds.StudyInstanceUID, file_path, {"SOPInstanceUID": ds.SOPInstanceUID}
+        )
+        asyncio.run_coroutine_threadsafe(publish, loop).result(timeout=5)
+        return DicomTestHelper.create_successful_c_move_response()
+
+    association_mock.send_c_move.side_effect = send_c_move
+    handled_files: list[list[Path]] = []
+
+    def handle_image(ds: Dataset):
+        handled_files.append(list(tmp_path.iterdir()))
+        sleep(2.5)
+
+    # Act
+    try:
+        with pytest.raises(RetriableDicomError, match="did not confirm"):
+            dicom_operator.fetch_series(
+                ds.PatientID, ds.StudyInstanceUID, ds.SeriesInstanceUID, handle_image
+            )
+    finally:
+        asyncio.run_coroutine_threadsafe(transmit_server.stop(), loop).result(timeout=5)
+
+    # Assert
+    assert [len(files) for files in handled_files] == [1]
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.django_db
