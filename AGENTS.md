@@ -153,8 +153,9 @@ Data modification pattern: download to temp folder -> transform (pseudonymize) -
 
 ### Docker Services
 
-- **init**: One-shot bootstrap in production: `migrate`, `collectstatic`, `create_superuser`, `retry_stalled_jobs`, then an `ok_server` the web replicas wait for. In dev it is behind `profiles: [never]`; the web container runs the bootstrap itself
-- **web**: Main application. Dev: Django dev server on `WEB_DEV_PORT` (8000), boots with `migrate`, superuser/example users/groups/data, `populate_orthancs`, `retry_stalled_jobs`. Prod: Daphne on 80/443, `WEB_REPLICAS` replicas
+- **init**: One-shot bootstrap after `postgres` is healthy: `migrate`, `create_superuser`, `retry_stalled_jobs`, in prod also `collectstatic`, in dev also example users/groups/data and `populate_orthancs`. The other app services wait until it succeeded (`depends_on`)
+- **web**: Main application. Dev: Django dev server on `WEB_DEV_PORT` (8000). Prod: Daphne on 8000 (not published), `WEB_REPLICAS` replicas
+- **proxy**: Only in prod: Caddy on 80/443, terminates TLS and balances the web replicas (`caddy/Caddyfile`)
 - **default_worker**: General background task processor (Procrastinate queue: `default`); each worker runs `sweep_stale_tasks` before `bg_worker`
 - **dicom_worker**: DICOM-specific task processor (Procrastinate queue: `dicom`); each worker runs `sweep_stale_tasks` before `bg_worker`
 - **mass_transfer_worker**: Mass transfer task processor (Procrastinate queue: `mass_transfer`); each worker runs `sweep_stale_tasks` before `bg_worker`
@@ -166,7 +167,7 @@ Data modification pattern: download to temp folder -> transform (pseudonymize) -
 ## Environment Variables
 
 Key variables in `.env` (see `example.env`, the source of truth for meaning). Values must not be
-quoted: the file is passed to the containers as is, and `docker stack deploy` keeps the quotes.
+quoted: the file is passed to the containers as is, including the quotes.
 
 - `ENVIRONMENT`: `development` or `production`
 - `DJANGO_SECRET_KEY`: Cryptographic signing key
@@ -177,9 +178,8 @@ quoted: the file is passed to the containers as is, and `docker stack deploy` ke
 - `DJANGO_SERVER_EMAIL`, `DJANGO_EMAIL_URL`, `DJANGO_ADMIN_EMAIL`, `DJANGO_ADMIN_FULL_NAME`, `SUPPORT_EMAIL`: Sender, SMTP URL (production only; dev logs mails to the console), error/approval recipient, support contact
 - `SUPERUSER_USERNAME`, `SUPERUSER_EMAIL`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN`: Superuser created by `create_superuser`
 - `BACKUP_DIR`, `BACKUP_ENABLED`, `BACKUP_CRON`: Backup folder, on/off and schedule of the `backup_db` periodic task (default `0 3 * * *`)
-- `WAIT_POSTGRES_TIMEOUT`: Seconds containers wait for Postgres at startup (default 180)
 - `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_REPLICAS`: Service scaling (production)
-- `ADIT_IMAGE`, `STACK_NAME`: Image for the app services and Swarm stack name (default `adit_dev` / `adit_prod`; also derives session/CSRF cookie names)
+- `ADIT_IMAGE`, `STACK_NAME`: Image for the app services and Compose project name (default `adit_dev` / `adit_prod`; also derives session/CSRF cookie names)
 - `WEB_DEV_PORT`, `POSTGRES_DEV_PORT`, `REMOTE_DEBUGGING_PORT`, `RECEIVER_DEV_PORT`, `ORTHANC1_DEV_PORT`, `ORTHANC2_DEV_PORT`: Host ports of the development stack (a git worktree shifts them, see "Git Worktrees")
 - `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP HTTP endpoint for OpenTelemetry
 - `TIME_ZONE`: Server timezone (default `UTC`)

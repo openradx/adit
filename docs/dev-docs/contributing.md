@@ -35,7 +35,7 @@ The development server will start at <http://localhost:8000>. The placeholder se
 
 `--watch` is required: it syncs your working tree into the containers on every file change (the dev servers restart automatically) and rebuilds the images when `pyproject.toml` changes (see `docker-compose.dev.yml`). Without it the containers keep running the code they were built with.
 
-The `.env` file is passed to the containers via `env_file`, so edits to it need only `uv run cli compose-up -- --watch` again, not a rebuild. `WAIT_POSTGRES_TIMEOUT` (default 180 seconds) limits how long the web and worker containers wait for PostgreSQL on startup.
+The `.env` file is passed to the containers via `env_file`, so edits to it need only `uv run cli compose-up -- --watch` again, not a rebuild.
 
 ### Pre-commit Hooks
 
@@ -67,7 +67,7 @@ uv run cli compose-up -- --watch  # restart containers (migrations run automatic
 
 **After pulling changes**:
 
-- Migrations run as part of the web container's startup command (`./manage.py migrate` in `docker-compose.dev.yml`), together with the example data setup
+- Migrations run in the one-shot `init` container (`./manage.py migrate` in `docker-compose.dev.yml`), together with the example data setup. The web container and the workers wait until it has succeeded; if it fails, see `docker logs adit_dev-init-1`
 - If containers fail to start due to dependency or image changes, rebuild them:
 
   ```terminal
@@ -80,7 +80,7 @@ uv run cli compose-up -- --watch  # restart containers (migrations run automatic
 
     **Development**: Use `uv run cli compose-up -- --watch` for local development
 
-    **Production**: Use `uv run cli stack-deploy` for production deployment with Docker Swarm
+    **Production**: Use `uv run cli compose-up` with `ENVIRONMENT=production` in `.env`
 
 ## Reporting Issues
 

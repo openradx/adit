@@ -3,10 +3,13 @@ x-app: &default-app
     - ${BACKUP_DIR:?}:/backups
     - ${MOUNT_DIR:?}:/mnt
   depends_on:
-    - postgres
+    postgres:
+      condition: service_healthy
   env_file:
-    - .env
-  environment:
+    # Without "raw" Compose would interpolate a $ in the values (e.g. of secrets)
+    - path: .env
+      format: raw
+  environment: &default-environment
     DATABASE_URL: postgres://postgres:postgres@postgres.local:5432/postgres
     DBBACKUP_STORAGE_LOCATION: /backups
     IS_DOCKER_CONTAINER: 1
@@ -32,29 +35,42 @@ x-app: &default-app
 services:
   init:
     <<: *default-app
-    hostname: init.local
+    environment:
+      <<: *default-environment
+      SERVICE_COMPONENT: init
 
   web:
     <<: *default-app
+    environment:
+      <<: *default-environment
+      SERVICE_COMPONENT: web
     build:
       args:
         - PROJECT_VERSION=${PROJECT_VERSION:?}
-    hostname: web.local
 
   default_worker:
     <<: *default-app
-    hostname: default_worker.local
+    environment:
+      <<: *default-environment
+      SERVICE_COMPONENT: default_worker
 
   dicom_worker:
     <<: *default-app
-    hostname: dicom_worker.local
+    environment:
+      <<: *default-environment
+      SERVICE_COMPONENT: dicom_worker
 
   mass_transfer_worker:
     <<: *default-app
-    hostname: mass_transfer_worker.local
+    environment:
+      <<: *default-environment
+      SERVICE_COMPONENT: mass_transfer_worker
 
   receiver:
     <<: *default-app
+    environment:
+      <<: *default-environment
+      SERVICE_COMPONENT: receiver
     hostname: receiver.local
 
   postgres:
@@ -62,6 +78,15 @@ services:
     hostname: postgres.local
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Checks over TCP as the temporary server that initializes a new database
+      # only listens on the Unix socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+      start_interval: 1s
 
   orthanc1:
     image: jodogne/orthanc-plugins:1.13.1@sha256:fcce4cfa93f6e98da82457a43c70b580b3ae6d07e9bbbcb837aee656309e03fa
@@ -71,6 +96,10 @@ services:
         target: /etc/orthanc/orthanc.json
     volumes:
       - orthanc1_data:/var/lib/orthanc/db
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-proxy", "-O", "/dev/null", "http://localhost:6501/system"]
+      start_period: 60s
+      start_interval: 1s
 
   orthanc2:
     image: jodogne/orthanc-plugins:1.13.1@sha256:fcce4cfa93f6e98da82457a43c70b580b3ae6d07e9bbbcb837aee656309e03fa
@@ -80,6 +109,10 @@ services:
         target: /etc/orthanc/orthanc.json
     volumes:
       - orthanc2_data:/var/lib/orthanc/db
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-proxy", "-O", "/dev/null", "http://localhost:6502/system"]
+      start_period: 60s
+      start_interval: 1s
 
 configs:
   orthanc1_config:

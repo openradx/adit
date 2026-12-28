@@ -71,9 +71,11 @@ ADIT runs as multiple Docker containers that work together. In development, you 
 
 The Compose project is named `adit_dev` in development and `adit_prod` in production, so the containers are called `adit_dev-<service>-1` (`adit_prod-<service>-1`). A linked git worktree runs as its own project, `adit_wt<N>_<name>`, on shifted host ports (see "Git Worktrees" in `AGENTS.md`). All app services share one image and are configured by `docker-compose.base.yml` plus `docker-compose.dev.yml` or `docker-compose.prod.yml`.
 
-**Web Container (`adit_dev-web-1`)**: Runs Django application serving web UI and REST API. Ports: 8000 (dev), 80/443 (prod with SSL). Handles authentication, serves static files, enqueues tasks, and manages database connections. In development its startup command also runs migrations, creates the superuser and example data, and populates the Orthanc servers.
+**Web Container (`adit_dev-web-1`)**: Runs Django application serving web UI and REST API. Port 8000, published on the host only in development. Handles authentication, serves static files, enqueues tasks, and manages database connections. Can run with several replicas in production (`WEB_REPLICAS`).
 
-**Init Container (`adit_prod-init-1`)**: Production-only one-shot service that runs `migrate`, `collectstatic`, `create_superuser`, and `retry_stalled_jobs` exactly once before the (possibly replicated) web containers start. In development it is disabled via `profiles: [never]`.
+**Proxy Container (`adit_prod-proxy-1`)**: Production-only [Caddy](https://caddyserver.com/) server on ports 80/443 that terminates TLS and distributes the requests to the web replicas (see `caddy/Caddyfile`).
+
+**Init Container (`adit_dev-init-1`)**: One-shot service that waits until PostgreSQL is healthy and then runs `migrate`, `create_superuser` and `retry_stalled_jobs`, in production also `collectstatic`. In development it also creates example data and populates the Orthanc servers. The web, worker and receiver containers start after it succeeded.
 
 **PostgreSQL Container (`adit_dev-postgres-1`)**: PostgreSQL 17 database storing all data (users, jobs, tasks, logs, Procrastinate queue). Port 5432. Uses Docker volumes for persistence.
 

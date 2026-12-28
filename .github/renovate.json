@@ -35,6 +35,12 @@
       "matchManagers": ["pep621"],
       "matchDepNames": ["adit-radis-shared"],
       "enabled": false
+    },
+    {
+      "description": "Our own image is built after the release, so a pinned digest would always point to the previous version",
+      "matchManagers": ["docker-compose"],
+      "matchPackageNames": ["ghcr.io/openradx/adit"],
+      "enabled": false
     }
   ]
 }
