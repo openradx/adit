@@ -29,11 +29,18 @@ services:
         ./manage.py retry_stalled_jobs
       "
 
+  # A killed container is started again with its old /tmp. So the web service, the DICOM
+  # workers and the receiver first remove the images that were left behind there.
   web:
     <<: [*default-app, *after-init]
     build:
       target: production
-    command: daphne -b 0.0.0.0 -p 8000 adit.asgi:application
+    # With exec the server itself gets the signals, also the kill of the health check
+    command: >
+      bash -c "
+        rm -rf /tmp/adit_web_* &&
+        exec daphne -b 0.0.0.0 -p 8000 adit.asgi:application
+      "
     # Runs the server as a child process, so that the health check can kill it
     init: true
     healthcheck:
@@ -68,8 +75,6 @@ services:
         ./manage.py bg_worker -q default
       "
 
-  # A killed container is started again with its old /tmp. So the workers and the receiver
-  # first remove the images that were left behind there.
   dicom_worker:
     <<: [*default-app, *after-init]
     command: >
@@ -102,6 +107,9 @@ services:
         rm -rf /tmp/adit_receiver_* &&
         exec ./manage.py receiver
       "
+    # After the cleanup the receiver ends itself with the same signal. The kernel ignores that
+    # for the first process of a container, so Docker would have to kill it after 10 seconds.
+    init: true
 
   # Terminates TLS and distributes the requests to the web replicas, which can't
   # publish the same host port themselves.
