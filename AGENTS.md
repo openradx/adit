@@ -181,7 +181,7 @@ quoted: the file is passed to the containers as is, including the quotes.
 - `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_REPLICAS`: Service scaling (production)
 - `ADIT_IMAGE`, `STACK_NAME`: Image for the app services and Compose project name (default `adit_dev` / `adit_prod`; also derives session/CSRF cookie names)
 - `WEB_DEV_PORT`, `POSTGRES_DEV_PORT`, `REMOTE_DEBUGGING_PORT`, `RECEIVER_DEV_PORT`, `ORTHANC1_DEV_PORT`, `ORTHANC2_DEV_PORT`: Host ports of the development stack (a git worktree shifts them, see "Git Worktrees")
-- `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP HTTP endpoint for OpenTelemetry
+- `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP/HTTP endpoint for OpenTelemetry (telemetry is off when not set)
 - `TIME_ZONE`: Server timezone (default `UTC`)
 - `CALLING_AE_TITLE`: ADIT's DICOM Application Entity title (required; `example.env` uses `ADIT1DEV`)
 - `RECEIVER_AE_TITLE`: C-STORE receiver AE title (required; `example.env` uses `ADIT1DEV`)

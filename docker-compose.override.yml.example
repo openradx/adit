@@ -1,6 +1,7 @@
 # Observability overlay for ADIT.
 #
-# Tags every signal sent to OpenObserve with:
+# Connects the containers to the Docker network of an OpenTelemetry collector and
+# tags every signal with:
 #   service.name           = the stack name (e.g. adit_prod, adit_staging)
 #                            from OTEL_SERVICE_NAME=${STACK_NAME}
 #   service.component      = the compose service that emitted it
@@ -10,7 +11,10 @@
 #
 # PER-STACK SETUP:
 #   1. cp docker-compose.override.yml.example docker-compose.override.yml
-#   2. If this is a staging or development deployment, edit the
+#   2. Set OTEL_EXPORTER_OTLP_ENDPOINT in .env, telemetry is off without it.
+#   3. Set the name of your collector's network under `networks` below. The network
+#      must already exist.
+#   4. If this is a staging or development deployment, edit the
 #      `deployment.environment=production` value inside `OTEL_RESOURCE_ATTRIBUTES`
 #      below to `staging` or `development`:
 #        sed -i 's/deployment.environment=production/deployment.environment=staging/' \
@@ -22,7 +26,7 @@
 x-observability-net: &observability-net
   networks:
     - default
-    - openradx-observability
+    - observability
 
 x-observability-env: &observability-env
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -38,7 +42,8 @@ x-observability-env: &observability-env
   OTEL_EXPORTER_OTLP_TIMEOUT: ${OTEL_EXPORTER_OTLP_TIMEOUT:-2}
 
 networks:
-  openradx-observability:
+  observability:
+    name: openradx-observability
     external: true
 
 services:
