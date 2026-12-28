@@ -244,6 +244,24 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - **Factories**: factory-boy for test data generation
 - **Helpers**: `adit/core/utils/testing_helpers.py` for DICOM test utilities
 
+## Pull Requests
+
+- Before opening a pull request with a larger change, run a structured code review of the whole
+  diff (in Claude Code: `/code-review`). Larger means anything that changes behaviour beyond a
+  few obvious lines. In doubt, review.
+- Add a security review (`/security-review`), whatever the size, if the change touches
+  authentication or tokens, access to DICOM servers (`DicomNodeGroupAccess`), pseudonymization,
+  the DICOMweb API, uploads, the receiver or secrets, or adds a third-party component.
+- Fix what the reviews find, or say why not. Minor findings count too if the fix is cheap.
+- Every commit after the review is reviewed too, also before the pull request is open, but only
+  for what it changed. Run `/code-review <first>^..<last>` if it changes behaviour beyond a few
+  obvious lines, or a prompt or an instruction for agents beyond a typo. Otherwise read the diff;
+  in doubt, run the review. For a merge with conflicts, review the output of
+  `git show --remerge-diff <merge>`. If a commit touches what the security review is for, also run
+  `/security-review`, which always reads the whole branch as committed. Do this unasked, before
+  you report the work as done, and say which you did.
+- The description says what each review found, what was done about it, and what was not tested.
+
 ## API Examples
 
 `adit-client` wraps ADIT's DICOMweb API (QIDO-RS, WADO-RS, STOW-RS plus the NIfTI retrieve
@@ -272,11 +290,16 @@ nifti_files = client.retrieve_nifti_series("PACS1", study_uid="1.2.3", series_ui
 
 ## Troubleshooting
 
-Plain `docker compose` does not find the project; it needs the compose files and project name
-the CLI uses (prod: `docker-compose.prod.yml`, `-p adit_prod`; `STACK_NAME` overrides the name):
+Plain `docker compose` does not find the project; it needs the compose files and project name the
+CLI uses (prod: `docker-compose.prod.yml`, `-p adit_prod`). If `.env` sets `STACK_NAME`, as in
+every worktree, put that name after `-p` instead, or you reach the main checkout's stack. Define
+the function in the same shell call as the command that uses it:
 
 ```bash
-COMPOSE="docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p adit_dev"
+# The compose files require PROJECT_VERSION, any value will do
+compose() {
+  PROJECT_VERSION=dev docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p adit_dev "$@"
+}
 ```
 
 ### DICOM Connectivity Issues
@@ -287,15 +310,15 @@ COMPOSE="docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p 
 
 ### Worker Not Processing Tasks
 
-- Check worker logs: `$COMPOSE logs dicom_worker`
-- Verify the workers are running: `$COMPOSE ps`
+- Check worker logs: `compose logs dicom_worker`
+- Verify the workers are running: `compose ps`
 - Check PostgreSQL connection in worker container
 
 ### C-STORE Failures
 
-- Ensure receiver container is running: `$COMPOSE ps receiver`
+- Ensure receiver container is running: `compose ps receiver`
 - Verify `RECEIVER_AE_TITLE` matches PACS configuration
-- Check receiver logs: `$COMPOSE logs receiver`
+- Check receiver logs: `compose logs receiver`
 
 ### WebSocket Updates Not Working
 
