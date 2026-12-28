@@ -112,7 +112,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.30.0" },
+    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.31.0" },
     { name = "adrf", specifier = ">=0.1.9" },
     { name = "aiofiles", specifier = ">=24.1.0" },
     { name = "asyncinotify", specifier = ">=4.2.0" },
@@ -224,14 +224,13 @@ requires-dist = [
 [[package]]
 name = "adit-radis-shared"
 version = "0.0.0"
-source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.30.0#d0b6b4b64b3559b1397bfb3cb0026545021fb45b" }
+source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.31.0#6fa227f466ac4e94588b8b6e5ef59cf7b34ef32f" }
 dependencies = [
     { name = "channels" },
     { name = "crispy-bootstrap5" },
     { name = "cryptography" },
     { name = "daphne" },
     { name = "django" },
-    { name = "django-block-fragments" },
     { name = "django-cotton" },
     { name = "django-crispy-forms" },
     { name = "django-dbbackup" },
@@ -1045,18 +1044,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/24/ee/343918ea09635e6971a2ade48e3d5faf44a2fc26d5b2afc83aa818b66ecd/django-6.1.4.tar.gz", hash = "sha256:15426d60693e8d1cdeb73cbbb776a2222a6953cf9e16de32e303bd9581e3cbef", size = 11335413, upload-time = "2026-12-02T12:54:18.173Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5e/fa/9d178231a76bcfbf70335e39dabdb7ab78ab31ed8b88592c2e984fc7f506/django-6.1.4-py3-none-any.whl", hash = "sha256:941282c664a01ab88c5d895c53ddcd30bb171df880a8f21cae526823ee6ce57b", size = 8440762, upload-time = "2026-12-02T12:54:11.868Z" },
-]
-
-[[package]]
-name = "django-block-fragments"
-version = "0.1.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "django" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/05/4d/b90af5ed02efed97232b1bb3198146de01beee35be478223a092c7bc1fea/django_block_fragments-0.1.1.tar.gz", hash = "sha256:207e9a8c76e1b52486ddf8ee1bdc5aad4f65f3d1a0874b5303ad1b6d08ef0850", size = 22714, upload-time = "2025-03-12T04:10:34.78Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e7/4c/a515e1b4f6a63785c73d9da5d5eceae21157d95cea09748d196029db4ee4/django_block_fragments-0.1.1-py3-none-any.whl", hash = "sha256:9f1a24a18da95f0d2eb4db4a402755488535e14bc3e545fe8c0ab33043c94261", size = 7670, upload-time = "2025-03-12T04:10:33.268Z" },
 ]
 
 [[package]]
