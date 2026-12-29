@@ -53,13 +53,21 @@ def test_write_results_stores_text_unchanged_in_string_cells(text: str):
 
 
 @pytest.mark.django_db
-def test_write_results_keeps_dates_and_numbers():
-    job = _create_job(study_date=datetime.date(2024, 5, 6), image_count=42)
+def test_write_results_keeps_other_values():
+    job = _create_job(
+        study_date=datetime.date(2024, 5, 6),
+        study_time=datetime.time(9, 30),
+        image_count=42,
+        study_description="",
+    )
 
     cells = _read_cells(_export(job))
 
     assert cells["StudyDate"].value == datetime.datetime(2024, 5, 6)
+    # pandas writes a time as text
+    assert cells["StudyTime"].value == "09:30:00"
     assert cells["NumberOfStudyRelatedInstances"].value == 42
+    assert cells["StudyDescription"].value is None
 
 
 @pytest.mark.django_db
