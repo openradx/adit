@@ -1,12 +1,20 @@
+import pandas as pd
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
+from adit_radis_shared.common.utils.testing_helpers import add_user_to_group
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
+from django.urls import reverse
+from pytest_django.asserts import assertContains
 
 from adit.core.models import DicomJob, DicomTask
+from adit.core.utils.testing_helpers import create_excel_file
 
 from ..factories import BatchQueryJobFactory, BatchQueryTaskFactory
+from ..models import BatchQueryJob
+from ..utils.testing_helpers import create_batch_query_group
 
 
 @pytest.mark.django_db
@@ -30,6 +38,23 @@ def test_batch_query_job_create_view(client: Client):
 
     response = client.get("/batch-query/jobs/new/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+def test_batch_query_job_create_view_shows_batch_file_errors(client: Client):
+    user = UserFactory.create()
+    add_user_to_group(user, create_batch_query_group())
+    client.force_login(user)
+
+    df = pd.DataFrame([["001", "no date"]], columns=["PatientID", "From"])
+    payload = create_excel_file(df, "batch_query.xlsx")
+    batch_file = SimpleUploadedFile(payload["name"], payload["buffer"], payload["mimeType"])
+
+    response = client.post(reverse("batch_query_job_create"), {"batch_file": batch_file})
+
+    assertContains(response, "Invalid batch file.")
+    assertContains(response, "<pre>Invalid data on line 2:\nFrom - Date has wrong format.\n</pre>")
+    assert not BatchQueryJob.objects.exists()
 
 
 @pytest.mark.django_db

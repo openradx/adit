@@ -1,12 +1,14 @@
+import pandas as pd
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
 from adit_radis_shared.common.utils.testing_helpers import add_user_to_group
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 from django.urls import reverse
 from procrastinate.contrib.django.models import ProcrastinateJob
-from pytest_django.asserts import assertTemplateUsed
+from pytest_django.asserts import assertContains, assertTemplateUsed
 from pytest_django.fixtures import Settings
 
 from adit.batch_transfer.factories import BatchTransferJobFactory, BatchTransferTaskFactory
@@ -14,6 +16,7 @@ from adit.batch_transfer.models import BatchTransferJob, BatchTransferTask
 from adit.batch_transfer.utils.testing_helpers import create_batch_transfer_group, create_form_data
 from adit.core.models import DicomServer
 from adit.core.utils.auth_utils import grant_access
+from adit.core.utils.testing_helpers import create_excel_file
 
 
 @pytest.mark.django_db
@@ -68,9 +71,7 @@ def test_batch_job_created_and_enqueued_with_auto_verify(client: Client, setting
 
 
 @pytest.mark.django_db
-def test_batch_job_created_and_not_enqueued_without_auto_verify(
-    client: Client, settings: Settings
-):
+def test_batch_job_created_and_not_enqueued_without_auto_verify(client: Client, settings: Settings):
     settings.START_BATCH_TRANSFER_UNVERIFIED = False
 
     user = UserFactory.create()
@@ -104,6 +105,31 @@ def test_job_cant_be_created_with_missing_fields(client: Client):
         response = client.post(reverse("batch_transfer_job_create"), invalid_form_data)
         assert len(response.context["form"].errors) > 0
         assert BatchTransferJob.objects.first() is None
+
+
+@pytest.mark.django_db
+def test_batch_file_errors_are_shown(client: Client):
+    user = UserFactory.create()
+    add_user_to_group(user, create_batch_transfer_group())
+    client.force_login(user)
+
+    df = pd.DataFrame(
+        [["1001", "no uid", "pseudo1"]],
+        columns=["PatientID", "StudyInstanceUID", "Pseudonym"],
+    )
+    payload = create_excel_file(df, "batch_transfer.xlsx")
+    batch_file = SimpleUploadedFile(payload["name"], payload["buffer"], payload["mimeType"])
+
+    response = client.post(
+        reverse("batch_transfer_job_create"), create_form_data() | {"batch_file": batch_file}
+    )
+
+    assertContains(response, "Invalid batch file.")
+    assertContains(
+        response,
+        "<pre>Invalid data on line 2:\nStudyInstanceUID - Invalid character in UID.\n</pre>",
+    )
+    assert not BatchTransferJob.objects.exists()
 
 
 @pytest.mark.django_db

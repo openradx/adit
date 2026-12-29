@@ -63,7 +63,7 @@ Version floors are from `pyproject.toml`; the exact resolved version is in `uv.l
 - **Async**: Channels 4.2+ (locked 4.3), Daphne 4.1+ (locked 4.2) (ASGI/WebSockets)
 - **Task Queue**: Procrastinate 3.0+ (locked 3.9) (PostgreSQL-backed)
 - **Frontend**: Django templates, Cotton components, HTMX, Alpine.js, Bootstrap 5
-- **API**: Django REST Framework 3.15+ (locked 3.18)
+- **API**: Django REST Framework 3.18+ (locked 3.18)
 
 ### Django Apps
 

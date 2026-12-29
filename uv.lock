@@ -136,7 +136,7 @@ requires-dist = [
     { name = "django-registration-redux", specifier = ">=2.13" },
     { name = "django-revproxy", specifier = ">=0.13.0" },
     { name = "django-tables2", specifier = ">=2.7.5" },
-    { name = "djangorestframework", specifier = ">=3.15.2" },
+    { name = "djangorestframework", specifier = ">=3.18.0" },
     { name = "environs", extras = ["django"], specifier = ">=14.1.1" },
     { name = "humanize", specifier = ">=4.12.1" },
     { name = "janus", specifier = ">=2.0.0" },
