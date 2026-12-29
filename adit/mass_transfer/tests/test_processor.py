@@ -826,9 +826,9 @@ def _make_process_env(
         return_value=mocker.MagicMock(delete=mocker.MagicMock()),
     )
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_save_new_volumes",
+        side_effect=lambda job, volumes: volumes,
     )
     mocker.patch.object(MassTransferVolume, "save")
 
@@ -884,9 +884,9 @@ def _make_process_env_server_dest(
         return_value=mocker.MagicMock(delete=mocker.MagicMock()),
     )
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_save_new_volumes",
+        side_effect=lambda job, volumes: volumes,
     )
     mocker.patch.object(MassTransferVolume, "save")
 
@@ -1458,6 +1458,63 @@ def test_process_creates_volume_records_on_success(mocker: MockerFixture, mass_t
     assert vol.status == MassTransferVolume.Status.EXPORTED
     assert vol.patient_id == "PAT1"
     assert vol.task == env.task
+
+
+def _make_other_partition_volume(job: MassTransferJob) -> MassTransferVolume:
+    return MassTransferVolume.objects.create(
+        job=job,
+        partition_key="20240102",
+        study_instance_uid="other-study",
+        series_instance_uid="other-series",
+        study_datetime=timezone.now(),
+    )
+
+
+@pytest.mark.django_db
+def test_process_transfers_nothing_above_series_limit(
+    mocker: MockerFixture, mass_transfer_env, settings
+):
+    env = mass_transfer_env
+    settings.MASS_TRANSFER_MAX_SERIES_PER_JOB = 2
+    other_volume = _make_other_partition_volume(env.job)
+    processor = MassTransferTaskProcessor(env.task)
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=f"s-{i}") for i in range(2)],
+    )
+    export = mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+
+    with pytest.raises(DicomError, match="at most 2 series.*Split the date range") as exc_info:
+        processor.process()
+
+    assert not isinstance(exc_info.value, RetriableDicomError)
+    export.assert_not_called()
+    assert list(MassTransferVolume.objects.filter(job=env.job)) == [other_volume]
+
+
+@pytest.mark.django_db
+def test_process_can_reach_series_limit_again_on_retry(
+    mocker: MockerFixture, mass_transfer_env, settings
+):
+    env = mass_transfer_env
+    settings.MASS_TRANSFER_MAX_SERIES_PER_JOB = 3
+    _make_other_partition_volume(env.job)
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+
+    for _ in range(2):
+        processor = MassTransferTaskProcessor(env.task)
+        mocker.patch.object(
+            processor,
+            "_discover_series",
+            return_value=[_make_discovered(series_uid=f"s-{i}") for i in range(2)],
+        )
+        mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
+
+        assert processor.process()["status"] == MassTransferTask.Status.SUCCESS
+
+    assert MassTransferVolume.objects.filter(job=env.job).count() == 3
 
 
 @pytest.mark.django_db
@@ -2110,9 +2167,9 @@ def test_create_pending_volumes_no_anonymization(mocker: MockerFixture):
     """Without pseudonymizer, volumes have empty pseudonym."""
     processor = _make_processor(mocker)
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_save_new_volumes",
+        side_effect=lambda job, volumes: volumes,
     )
 
     series = [
@@ -2135,9 +2192,9 @@ def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
 
     processor = _make_processor(mocker)
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_save_new_volumes",
+        side_effect=lambda job, volumes: volumes,
     )
 
     ps = Pseudonymizer()

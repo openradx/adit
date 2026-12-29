@@ -3,9 +3,9 @@ from django.urls import path
 from .views import (
     MassTransferJobCancelView,
     MassTransferJobCreateView,
-    MassTransferJobCsvExportView,
     MassTransferJobDeleteView,
     MassTransferJobDetailView,
+    MassTransferJobExcelExportView,
     MassTransferJobListView,
     MassTransferJobRestartView,
     MassTransferJobResumeView,
@@ -28,9 +28,9 @@ urlpatterns = [
     path("jobs/new/", MassTransferJobCreateView.as_view(), name="mass_transfer_job_create"),
     path("jobs/<int:pk>/", MassTransferJobDetailView.as_view(), name="mass_transfer_job_detail"),
     path(
-        "jobs/<int:pk>/csv/",
-        MassTransferJobCsvExportView.as_view(),
-        name="mass_transfer_job_csv_export",
+        "jobs/<int:pk>/excel/",
+        MassTransferJobExcelExportView.as_view(),
+        name="mass_transfer_job_excel_export",
     ),
     path(
         "jobs/<int:pk>/delete/",

@@ -11,6 +11,7 @@ from typing import Literal, cast
 
 import pydicom
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
@@ -453,7 +454,28 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 )
             )
 
-        return MassTransferVolume.objects.bulk_create(volumes)
+        return self._save_new_volumes(job, volumes)
+
+    @staticmethod
+    def _save_new_volumes(
+        job: MassTransferJob, volumes: list[MassTransferVolume]
+    ) -> list[MassTransferVolume]:
+        with transaction.atomic():
+            # Partitions of a job are processed in parallel. The lock makes sure that they can't
+            # exceed the limit together.
+            MassTransferJob.objects.select_for_update(no_key=True).get(pk=job.pk)
+
+            limit = settings.MASS_TRANSFER_MAX_SERIES_PER_JOB
+            other_count = MassTransferVolume.objects.filter(job=job).count()
+            if volumes and other_count + len(volumes) > limit:
+                raise DicomError(
+                    f"A mass transfer job can transfer at most {limit:,} series. This partition "
+                    f"has {len(volumes):,} series, the other partitions already have "
+                    f"{other_count:,}. Split the date range into several jobs or use stricter "
+                    "filters."
+                )
+
+            return MassTransferVolume.objects.bulk_create(volumes)
 
     @staticmethod
     def _group_volumes(

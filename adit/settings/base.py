@@ -508,6 +508,13 @@ MASS_TRANSFER_PROCESS_TIMEOUT = 24 * 60 * 60  # seconds (24 hours)
 # series that is truly archived/offline.
 MASS_TRANSFER_FETCH_RECONCILIATION_DELAY = 3  # seconds
 
+# The maximum number of series one mass transfer job can transfer (also for staff users). They
+# are only known when a partition is searched, so a partition that would exceed the limit fails
+# before it transfers anything. All series of a job must fit on one Excel sheet.
+MASS_TRANSFER_MAX_SERIES_PER_JOB = env.int("MASS_TRANSFER_MAX_SERIES_PER_JOB", default=500_000)
+if not 1 <= MASS_TRANSFER_MAX_SERIES_PER_JOB <= 1_000_000:
+    raise ImproperlyConfigured("MASS_TRANSFER_MAX_SERIES_PER_JOB must be between 1 and 1000000")
+
 # Show DICOM debug messages of pynetdicom
 ENABLE_DICOM_DEBUG_LOGGER = False
 
