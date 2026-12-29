@@ -6,6 +6,7 @@ staff-vs-owner CSV-export scoping, and DB side effects of a create POST.
 """
 
 import csv
+import io
 import json
 
 import pytest
@@ -207,6 +208,37 @@ def test_csv_export_escapes_only_formula_like_text(client: Client):
     assert volume["accession_number"] == "A-1"
     assert volume["study_instance_uid"] == "1.2.3"
     assert volume["series_description"] == "CT Thorax"
+    assert volume["series_number"] == "-5"
+
+
+@pytest.mark.django_db
+def test_csv_export_has_no_formula_for_semicolon_separator(client: Client):
+    owner = UserFactory.create(is_active=True)
+    job = MassTransferJobFactory.create(owner=owner, pseudonym_salt="abc;=1+1")
+    _make_volume(
+        job,
+        study_description="CT Thorax;=1+1",
+        series_description="CT Thorax\n=1+1",
+        institution_name='Clinic; "=1+1"',
+        series_number=-5,
+    )
+    client.force_login(owner)
+
+    response = client.get(reverse("mass_transfer_job_csv_export", args=[job.pk]))
+
+    body = response.content.decode()
+    cells = [
+        cell for row in csv.reader(io.StringIO(body, newline=""), delimiter=";") for cell in row
+    ]
+    assert not [cell for cell in cells if cell.lstrip(' "').startswith(("=", "+", "-", "@"))]
+
+    salt_row, header, row = csv.reader(io.StringIO(body, newline=""))
+    assert salt_row == ["# Pseudonym salt: abc;'=1+1"]
+    volume = dict(zip(header, row, strict=True))
+    assert volume["study_description"] == "CT Thorax;'=1+1"
+    assert volume["series_description"] == "CT Thorax\n'=1+1"
+    assert volume["institution_name"] == 'Clinic;\' "=1+1"'
+    assert volume["study_instance_uid"] == "1.2.3"
     assert volume["series_number"] == "-5"
 
 

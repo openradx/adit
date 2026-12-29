@@ -138,7 +138,7 @@ class MassTransferJobCsvExportView(LoginRequiredMixin, MassTransferLockedMixin, 
 
         writer = csv.writer(response)
         if job.pseudonym_salt:
-            writer.writerow([f"# Pseudonym salt: {job.pseudonym_salt}"])
+            writer.writerow([format_cell(f"# Pseudonym salt: {job.pseudonym_salt}")])
         writer.writerow(self.COLUMNS)
         for row in volumes.iterator():
             writer.writerow([format_cell(value) for value in row])
