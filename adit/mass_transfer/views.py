@@ -12,6 +12,7 @@ from django.urls import reverse_lazy
 from django.views import View
 from django_tables2 import SingleTableMixin
 
+from adit.core.utils.csv_export import format_cell
 from adit.core.views import (
     DicomJobCancelView,
     DicomJobCreateView,
@@ -137,10 +138,10 @@ class MassTransferJobCsvExportView(LoginRequiredMixin, MassTransferLockedMixin, 
 
         writer = csv.writer(response)
         if job.pseudonym_salt:
-            response.write(f"# Pseudonym salt: {job.pseudonym_salt}\n")
+            writer.writerow([f"# Pseudonym salt: {job.pseudonym_salt}"])
         writer.writerow(self.COLUMNS)
         for row in volumes.iterator():
-            writer.writerow(row)
+            writer.writerow([format_cell(value) for value in row])
 
         return response
 
