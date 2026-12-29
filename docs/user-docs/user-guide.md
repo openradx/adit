@@ -159,7 +159,7 @@ Example:
 ]
 ```
 
-Each series found by the job is tracked as a volume with one of the statuses `Pending`, `Exported`, `Converted` (to NIfTI), `Skipped` or `Error`. The volumes of a partition are listed on the task page together with a log for skipped and failed ones. On the job page, **Export CSV** downloads a list of all volumes of the job with the partition, pseudonym, patient ID, accession number, original and pseudonymized study and series UIDs, modality, study and series description, series number, study date and time, institution and number of images. When pseudonymization is enabled, the pseudonym salt is written to the first line of the CSV file.
+Each series found by the job is tracked as a volume with one of the statuses `Pending`, `Exported`, `Converted` (to NIfTI), `Skipped` or `Error`. The volumes of a partition are listed on the task page together with a log for skipped and failed ones. On the job page, **Export CSV** downloads a list of all volumes of the job with the partition, pseudonym, patient ID, accession number, original and pseudonymized study and series UIDs, modality, study and series description, series number, study date and time, institution and number of images. When pseudonymization is enabled, the pseudonym salt is written to the first line of the CSV file. Text that a spreadsheet program would take for a formula, because it starts with `=`, `+`, `-` or `@`, gets a single quote `'` as prefix.
 
 ### 5. Download Studies
 

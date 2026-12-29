@@ -5,6 +5,7 @@ permission gating (403), owner-scoped querysets (404 for foreign jobs),
 staff-vs-owner CSV-export scoping, and DB side effects of a create POST.
 """
 
+import csv
 import json
 
 import pytest
@@ -178,6 +179,35 @@ def test_csv_export_no_salt_omits_salt_comment(client: Client):
 
     assert response.status_code == 200
     assert "# Pseudonym salt:" not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_csv_export_escapes_only_formula_like_text(client: Client):
+    owner = UserFactory.create(is_active=True)
+    job = MassTransferJobFactory.create(owner=owner, pseudonym_salt="abc,=1+1")
+    _make_volume(
+        job,
+        patient_id="0012345",
+        accession_number="A-1",
+        study_description="=1+1",
+        series_description="CT Thorax",
+        institution_name=" @SUM(1)",
+        series_number=-5,
+    )
+    client.force_login(owner)
+
+    response = client.get(reverse("mass_transfer_job_csv_export", args=[job.pk]))
+
+    salt_row, header, row = csv.reader(response.content.decode().splitlines())
+    assert salt_row == ["# Pseudonym salt: abc,=1+1"]
+    volume = dict(zip(header, row, strict=True))
+    assert volume["study_description"] == "'=1+1"
+    assert volume["institution_name"] == "' @SUM(1)"
+    assert volume["patient_id"] == "0012345"
+    assert volume["accession_number"] == "A-1"
+    assert volume["study_instance_uid"] == "1.2.3"
+    assert volume["series_description"] == "CT Thorax"
+    assert volume["series_number"] == "-5"
 
 
 # --- Create POST writes the expected DB objects -----------------------------

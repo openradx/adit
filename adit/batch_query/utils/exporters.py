@@ -1,6 +1,7 @@
 from typing import IO, Any
 
 import pandas as pd
+from openpyxl.worksheet.worksheet import Worksheet
 
 from adit.core.templatetags.core_extras import person_name_from_dicom
 
@@ -25,7 +26,24 @@ def write_results(job: BatchQueryJob, file: IO) -> None:
         data += result_rows
 
     df = pd.DataFrame(data, columns=header)
-    df.to_excel(file, index=False, engine="openpyxl")
+    with pd.ExcelWriter(file, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False)
+        for sheet in writer.sheets.values():
+            store_text_as_text(sheet)
+
+
+def store_text_as_text(sheet: Worksheet) -> None:
+    """Make every cell with text a string cell.
+
+    openpyxl guesses the cell type from the text, e.g. a formula if it starts with "=". The text
+    itself must not change, as the file can be used for a batch transfer. The quote prefix is a
+    cell style, not part of the text. It keeps the cell a string when a user edits it.
+    """
+    for row in sheet.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+                cell.quotePrefix = True
 
 
 def get_header(has_pseudonyms: bool, has_series: bool) -> list[str]:
