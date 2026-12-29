@@ -7,13 +7,7 @@
 {% block heading %}
     <c-page-heading title="New Batch Transfer Job">
         <c-slot name="left">
-            <button type="button"
-                    class="btn btn-info"
-                    hx-get="{% url 'batch_transfer_help' %}"
-                    hx-target="#htmx-dialog">
-                Help
-                {% bootstrap_icon "question-circle" %}
-            </button>
+            <c-help-button url="{% url 'batch_transfer_help' %}" />
         </c-slot>
         <c-slot name="right">
             <a href="{% url 'batch_transfer_job_list' %}" class="btn btn-secondary">
@@ -27,5 +21,7 @@
     {% crispy form %}
 {% endblock content %}
 {% block bottom %}
-    {% include "batch_transfer/_batch_file_errors_modal.html" with modal_id="batch_file_errors_modal" %}
+    <c-message-modal id="batch_file_errors_modal" title="Batch file errors">
+        <pre>{{ form.batch_file_errors }}</pre>
+    </c-message-modal>
 {% endblock bottom %}

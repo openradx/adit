@@ -59,7 +59,7 @@ ADIT uses [Orthanc](https://www.orthanc-server.com/index.php) (open-source DICOM
 
 ## Frontend Architecture
 
-Server-side rendered with Django templates and HTMX for dynamic interactions. Uses Bootstrap 5 for styling and Alpine.js for interactive components.
+Server-side rendered with Django templates, [Cotton](https://django-cotton.com) components (`templates/cotton/` of an app or of adit-radis-shared) and HTMX for dynamic interactions. Uses Bootstrap 5 for styling and Alpine.js for interactive components.
 
 **ADIT Client**: Python package (`adit-client`) for programmatic API access, supporting automated DICOM operations and returning pydicom datasets.
 

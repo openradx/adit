@@ -7,13 +7,7 @@
 {% block heading %}
     <c-page-heading title="New Selective Transfer Job">
         <c-slot name="left">
-            <button type="button"
-                    class="btn btn-info"
-                    hx-get="{% url 'selective_transfer_help' %}"
-                    hx-target="#htmx-dialog">
-                Help
-                {% bootstrap_icon "question-circle" %}
-            </button>
+            <c-help-button url="{% url 'selective_transfer_help' %}" />
         </c-slot>
         <c-slot name="right">
             <a href="{% url 'selective_transfer_job_list' %}"

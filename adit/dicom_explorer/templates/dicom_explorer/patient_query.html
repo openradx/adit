@@ -15,6 +15,8 @@
         <div class="alert alert-warning mt-3"
              role="alert">Results limited to {{ patients|length|add:"-1" }} patients.</div>
     {% endif %}
-    <div class="card">{% include "dicom_explorer/_server_infos.html" %}</div>
+    <div class="card">
+        <c-dicom-server-infos :server="server" />
+    </div>
     {% include "dicom_explorer/_patients_table.html" %}
 {% endblock content %}
