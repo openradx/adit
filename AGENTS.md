@@ -226,6 +226,44 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - Non-string fields: use both `blank=True` and `null=True`
 - String fields with no initial value: use `default=""`
 
+### Templates and Cotton Components
+
+For each piece of markup, the first line that fits decides:
+
+1. **Page skeleton**: `{% extends %}` and `{% block %}`
+2. **Rendered from Python** (HTMX or WebSocket response, crispy layout, mail): a template named
+   `_name.html`, which pages show with `{% include %}`. It may use components, but is never a
+   component itself: rendered directly, the defaults in `<c-vars>` replace the values from the context
+3. **Takes parameters or is used more than once**: a [Cotton](https://django-cotton.com) component,
+   never `{% include ... with ... %}`
+4. **Splits up one page or layout**: `{% include %}`
+
+Template tags return values, not markup. The exception is `bootstrap_icon`.
+
+Before writing markup, look for a component:
+
+- **adit-radis-shared** (`common/templates/cotton/`): `page-heading`, `table-heading`, `pagination`,
+  `detail-row`, `action-button` (POST button with an optional confirmation), `dialog`, `help-button`,
+  `job-table`, `job-actions`, `task-actions`. What RADIS needs, too, belongs there
+- **ADIT** (`templates/cotton/` of an app): `message-modal`, `transfer-task-details`,
+  `dicom-server-infos`, `dicom-patient-infos`, `dicom-study-infos`, `dicom-studies-table`,
+  `dicom-series-table`
+
+When writing one:
+
+- Declare every attribute and named slot that the component reads, with a default:
+  `<c-vars title="" :job="None" :class="None" />` (djlint rejects `class=""`). An undeclared one falls
+  back to a page variable of the same name
+- Read only what context processors provide (`request`, `user`, `csrf_token`) from the page, pass
+  everything else as an attribute
+- Use slots, not `{% block %}`: a page can't override a block of a component
+- Pass text whose line breaks are shown (`pre-line`) as an attribute (`:text="task.log"`), as a slot
+  also contains the line breaks of the template
+- Never put a value into inline JavaScript, but into a data attribute (see `action_button.html` in
+  adit-radis-shared)
+- Test it with the `render` fixture in `adit/core/tests/test_components.py`: `from_string()` alone
+  does not compile the Cotton syntax
+
 ## Key Dependencies
 
 - **adit-radis-shared**: Shared infrastructure (accounts, token auth, CLI commands, UI components)
