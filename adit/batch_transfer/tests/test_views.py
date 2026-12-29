@@ -110,7 +110,15 @@ def test_job_cant_be_created_with_missing_fields(client: Client):
 @pytest.mark.django_db
 def test_batch_file_errors_are_shown(client: Client):
     user = UserFactory.create()
-    add_user_to_group(user, create_batch_transfer_group())
+    group = create_batch_transfer_group()
+    add_user_to_group(user, group)
+
+    form_data = create_form_data()
+    source_server = DicomServer.objects.get(pk=form_data["source"])
+    destination_server = DicomServer.objects.get(pk=form_data["destination"])
+    grant_access(group, source_server, source=True)
+    grant_access(group, destination_server, destination=True)
+
     client.force_login(user)
 
     df = pd.DataFrame(
@@ -121,9 +129,10 @@ def test_batch_file_errors_are_shown(client: Client):
     batch_file = SimpleUploadedFile(payload["name"], payload["buffer"], payload["mimeType"])
 
     response = client.post(
-        reverse("batch_transfer_job_create"), create_form_data() | {"batch_file": batch_file}
+        reverse("batch_transfer_job_create"), form_data | {"batch_file": batch_file}
     )
 
+    assert list(response.context["form"].errors) == ["batch_file"]
     assertContains(response, "Invalid batch file.")
     assertContains(
         response,

@@ -9,7 +9,9 @@ from django.test import Client
 from django.urls import reverse
 from pytest_django.asserts import assertContains
 
+from adit.core.factories import DicomServerFactory
 from adit.core.models import DicomJob, DicomTask
+from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.testing_helpers import create_excel_file
 
 from ..factories import BatchQueryJobFactory, BatchQueryTaskFactory
@@ -43,15 +45,27 @@ def test_batch_query_job_create_view(client: Client):
 @pytest.mark.django_db
 def test_batch_query_job_create_view_shows_batch_file_errors(client: Client):
     user = UserFactory.create()
-    add_user_to_group(user, create_batch_query_group())
+    group = create_batch_query_group()
+    add_user_to_group(user, group)
+    source = DicomServerFactory.create()
+    grant_access(group, source, source=True)
     client.force_login(user)
 
     df = pd.DataFrame([["001", "no date"]], columns=["PatientID", "From"])
     payload = create_excel_file(df, "batch_query.xlsx")
     batch_file = SimpleUploadedFile(payload["name"], payload["buffer"], payload["mimeType"])
 
-    response = client.post(reverse("batch_query_job_create"), {"batch_file": batch_file})
+    response = client.post(
+        reverse("batch_query_job_create"),
+        {
+            "source": source.pk,
+            "project_name": "Apollo project",
+            "project_description": "Fly to the moon",
+            "batch_file": batch_file,
+        },
+    )
 
+    assert list(response.context["form"].errors) == ["batch_file"]
     assertContains(response, "Invalid batch file.")
     assertContains(response, "<pre>Invalid data on line 2:\nFrom - Date has wrong format.\n</pre>")
     assert not BatchQueryJob.objects.exists()
