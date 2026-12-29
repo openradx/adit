@@ -8,7 +8,12 @@ import pytest
 from openpyxl import Workbook, load_workbook
 from pytest_mock import MockerFixture
 
-from adit.core.utils.excel_export import MAX_TEXT_LENGTH, ExcelExport, TooManyRowsError
+from adit.core.utils.excel_export import (
+    MAX_TEXT_LENGTH,
+    ExcelExport,
+    TooManyRowsError,
+    decode_cell_text,
+)
 
 
 def _export(*values: Any) -> Workbook:
@@ -121,9 +126,19 @@ def test_line_breaks_are_normalized(text: str):
     assert _export(text)["Data"]["A2"].value == "a\nb"
 
 
-def test_character_code_is_escaped():
+@pytest.mark.parametrize(
+    "text,stored_text",
+    [
+        ("T1_x0041_", "T1_x005F_x0041_"),
+        ("_x0041_x0042_", "_x005F_x0041_x005F_x0042_"),
+        ("_x005F_", "_x005F_x005F_"),
+        ("a_x41_b", "a_x41_b"),
+    ],
+)
+def test_character_code_is_escaped(text: str, stored_text: str):
     # Excel shows "_x005F_" as "_", openpyxl reads it as it is stored
-    assert _export("T1_x0041_")["Data"]["A2"].value == "T1_x005F_x0041_"
+    assert _export(text)["Data"]["A2"].value == stored_text
+    assert decode_cell_text(stored_text) == text
 
 
 @pytest.mark.parametrize("character", ["x", "\N{BONE}"])

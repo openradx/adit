@@ -356,17 +356,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                     "log": "Mass transfer requires at least one filter.",
                 }
 
-            # Clean up on retry
-            if output_base:
-                partition_path = output_base / self.mass_task.partition_key
-                if partition_path.exists():
-                    shutil.rmtree(partition_path)
-
-            MassTransferVolume.objects.filter(
-                job=job,
-                partition_key=self.mass_task.partition_key,
-            ).delete()
-
             pseudonymizer: Pseudonymizer | None = None
             if job.pseudonymize and job.pseudonym_salt:
                 pseudonymizer = Pseudonymizer(seed=job.pseudonym_salt)
@@ -381,6 +370,14 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
 
             # Create PENDING volumes so they appear in the UI immediately
             volumes = self._create_pending_volumes(discovered, job, pseudonymizer)
+
+            # Clean up on retry. Not before the new volumes are accepted: a partition that is
+            # refused because of the series limit must keep what it already transferred.
+            if output_base:
+                partition_path = output_base / self.mass_task.partition_key
+                if partition_path.exists():
+                    shutil.rmtree(partition_path)
+
             grouped_volumes = self._group_volumes(volumes)
 
             # Transfer: fetch series grouped by study
@@ -402,7 +399,7 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         job: MassTransferJob,
         pseudonymizer: Pseudonymizer | None,
     ) -> list[MassTransferVolume]:
-        """Bulk-create PENDING volumes for all discovered series.
+        """Bulk-create PENDING volumes for all discovered series, replacing those of a former run.
 
         Handles all three pseudonym modes:
         - Deterministic (linked): same patient always gets same pseudonym.
@@ -454,11 +451,11 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 )
             )
 
-        return self._save_new_volumes(job, volumes)
+        return self._replace_volumes(job, self.mass_task.partition_key, volumes)
 
     @staticmethod
-    def _save_new_volumes(
-        job: MassTransferJob, volumes: list[MassTransferVolume]
+    def _replace_volumes(
+        job: MassTransferJob, partition_key: str, volumes: list[MassTransferVolume]
     ) -> list[MassTransferVolume]:
         with transaction.atomic():
             # Partitions of a job are processed in parallel. The lock makes sure that they can't
@@ -466,7 +463,8 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
             MassTransferJob.objects.select_for_update(no_key=True).get(pk=job.pk)
 
             limit = settings.MASS_TRANSFER_MAX_SERIES_PER_JOB
-            other_count = MassTransferVolume.objects.filter(job=job).count()
+            job_volumes = MassTransferVolume.objects.filter(job=job)
+            other_count = job_volumes.exclude(partition_key=partition_key).count()
             if volumes and other_count + len(volumes) > limit:
                 raise DicomError(
                     f"A mass transfer job can transfer at most {limit:,} series. This partition "
@@ -475,6 +473,7 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                     "filters."
                 )
 
+            job_volumes.filter(partition_key=partition_key).delete()
             return MassTransferVolume.objects.bulk_create(volumes)
 
     @staticmethod

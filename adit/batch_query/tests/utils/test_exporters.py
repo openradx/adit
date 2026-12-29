@@ -90,11 +90,11 @@ def test_exported_results_can_be_loaded_as_batch_transfer_file():
 @pytest.mark.django_db
 def test_file_with_notes_can_be_loaded_as_batch_transfer_file():
     job = _create_job(
-        patient_id="0012345", pseudonym="P1", study_uid="1.2.3", study_description="a\x0bb"
+        patient_id="0012345", pseudonym="T1_x0041_", study_uid="1.2.3", study_description="a\x0bb"
     )
 
     file = _export(job)
 
     assert load_workbook(file).sheetnames == ["Results", "Notes"]
     tasks = BatchTransferFileParser(can_transfer_unpseudonymized=True).parse(file, None)
-    assert [task.patient_id for task in tasks] == ["0012345"]
+    assert [(task.patient_id, task.pseudonym) for task in tasks] == [("0012345", "T1_x0041_")]

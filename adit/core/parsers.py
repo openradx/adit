@@ -11,6 +11,7 @@ from .errors import (
 )
 from .models import DicomTask
 from .serializers import BatchTaskListSerializer, BatchTaskSerializer
+from .utils.excel_export import decode_cell_text
 
 T = TypeVar("T", bound=DicomTask)
 
@@ -46,7 +47,7 @@ class BatchFileParser[T](ABC):
 
             row_empty = True
             for field, column in self.mapping.items():
-                value = str(row.get(column, ""))
+                value = decode_cell_text(str(row.get(column, "")))
                 if value:
                     row_empty = False
                     data_row[field] = self.transform_value(field, value)

@@ -28,6 +28,7 @@ _INVALID_CHARACTERS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe
 
 # Excel reads e.g. "_x0041_" as the character with this code, unless its underscore is escaped.
 _CHARACTER_CODE = re.compile("_(?=x[0-9A-Fa-f]{4}_)")
+_ESCAPED_CHARACTER_CODE = re.compile("_x005F_(?=x[0-9A-Fa-f]{4}_)")
 
 
 class TooManyRowsError(Exception):
@@ -126,6 +127,11 @@ def create_excel_response(export: ExcelExport, filename: str) -> HttpResponse:
     response = HttpResponse(export.save(), content_type=EXCEL_CONTENT_TYPE)
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response
+
+
+def decode_cell_text(text: str) -> str:
+    """Restore text like "_x0041_", which openpyxl reads from an Excel file in its escaped form."""
+    return _ESCAPED_CHARACTER_CODE.sub("_", text)
 
 
 def _count(values: Sequence[Any]) -> Iterable[tuple[int, Any]]:
