@@ -71,6 +71,31 @@ def test_can_not_transfer_unpseudonymized_without_permission(create_batch_file, 
         parser.parse(file, 100)
 
 
+def test_error_message_names_line_and_column_of_invalid_rows(create_batch_file):
+    df = pd.DataFrame(
+        [
+            ["111", "1.2.3", "1.2.3.1", ""],
+            ["222", "1.2.4", "1.2.4.1", "pseudo2"],
+            ["", "1.2.5", "no uid", "pseudo3"],
+        ],
+        columns=["PatientID", "StudyInstanceUID", "SeriesInstanceUID", "Pseudonym"],
+    )
+    file = create_batch_file(df)
+
+    parser = BatchTransferFileParser(can_transfer_unpseudonymized=False)
+    with pytest.raises(BatchFileContentError) as exc_info:
+        parser.parse(file, 100)
+
+    assert str(exc_info.value) == (
+        "Invalid data on line 2:\n"
+        "Pseudonym - You are only allowed to transfer pseudonymized.\n"
+        "\n"
+        "Invalid data on line 4:\n"
+        "PatientID - This field is required.\n"
+        "SeriesInstanceUID - Invalid character in UID.\n"
+    )
+
+
 def test_consistent_rows_pass(create_batch_file, data):
     # The default fixture data is internally consistent (the repeated study/
     # patient rows agree on patient_id and pseudonym), so it must validate.
@@ -97,7 +122,9 @@ def test_same_study_uid_with_different_patient_id_raises(create_batch_file):
     with pytest.raises(BatchFileContentError) as exc_info:
         parser.parse(file, 100)
 
-    assert "can't belong to different Patient IDs" in str(exc_info.value)
+    assert str(exc_info.value) == (
+        "Same Study Instance UID 1.2.3 can't belong to different Patient IDs.\n"
+    )
 
 
 def test_same_patient_id_with_different_pseudonym_raises(create_batch_file):
@@ -115,7 +142,7 @@ def test_same_patient_id_with_different_pseudonym_raises(create_batch_file):
     with pytest.raises(BatchFileContentError) as exc_info:
         parser.parse(file, 100)
 
-    assert "can't have different pseudonyms" in str(exc_info.value)
+    assert str(exc_info.value) == "Same Patient ID 111 can't have different pseudonyms.\n"
 
 
 def test_unpseudonymized_batch_passes_cross_row_validation(create_batch_file):

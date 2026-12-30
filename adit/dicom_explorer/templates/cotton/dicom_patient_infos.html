@@ -1,0 +1,20 @@
+<c-vars :server="None" :patient="None" />
+{% load bootstrap_icon from common_extras %}
+{% load person_name_from_dicom from core_extras %}
+{% load explorer_url from dicom_explorer_extras %}
+<dl class="row card-body mb-0">
+    <c-detail-row label="Patient ID">
+        {{ patient.PatientID }}
+        {% explorer_url server.id patient.PatientID as patient_url %}
+        <a href="{{ patient_url }}">{% bootstrap_icon "box-arrow-in-down-right" %}</a>
+    </c-detail-row>
+    <c-detail-row label="Patient Name">
+        {{ patient.PatientName|person_name_from_dicom|title }}
+    </c-detail-row>
+    <c-detail-row label="Birth Date">
+        {{ patient.PatientBirthDate|date:"SHORT_DATE_FORMAT"|default:"—" }}
+    </c-detail-row>
+    <c-detail-row label="Patient Sex">
+        {{ patient.PatientSex|default:"—" }}
+    </c-detail-row>
+</dl>

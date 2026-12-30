@@ -74,7 +74,7 @@ With a Batch Query you can create a job to find data of multiple studies in a so
 Each batch query job contains several query tasks that define what studies to search for. The search terms must be specified in an Excel file (.xlsx). The first row of the Excel file must contain the header with the column titles (see below). Each of the following rows represent a query task.
 
 !!! warning "Excel Data Format"
-    If PatientID or AccessionNumber contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text or add a single quote `'` as prefix to the text cell itself.
+    If PatientID, AccessionNumber or Pseudonym contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text before you enter the IDs or add a single quote `'` as prefix to the text cell itself. If a cell contains a whole number with a format that consists only of zeros, like `0000000`, ADIT adds the zeros that Excel shows. It does not do so for any other format, e.g. `000-0000` or `0000000;-0000000`. For all other IDs that are stored as numbers, a warning appears after the job is created, as ADIT can't know if they had leading zeros.
 
 These are the columns in the batch file to execute your queries:
 
@@ -101,7 +101,7 @@ Each batch transfer job contains several transfer tasks that define what studies
 The required PatientID and StudyInstanceUID can be fetched by doing a "Batch Query". The resulting file of a batch query can be used for the batch transfer. So a batch query is usually a preparation step for a batch transfer.
 
 !!! warning "Excel Data Format"
-    If PatientID or AccessionNumber contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text or add a single quote `'` as prefix to the text cell itself.
+    If PatientID or Pseudonym contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text before you enter the IDs or add a single quote `'` as prefix to the text cell itself. If a cell contains a whole number with a format that consists only of zeros, like `0000000`, ADIT adds the zeros that Excel shows. It does not do so for any other format, e.g. `000-0000` or `0000000;-0000000`. For all other IDs that are stored as numbers, a warning appears after the job is created, as ADIT can't know if they had leading zeros.
 
 The following columns must be defined in the batch file:
 
@@ -159,7 +159,13 @@ Example:
 ]
 ```
 
-Each series found by the job is tracked as a volume with one of the statuses `Pending`, `Exported`, `Converted` (to NIfTI), `Skipped` or `Error`. The volumes of a partition are listed on the task page together with a log for skipped and failed ones. On the job page, **Export CSV** downloads a list of all volumes of the job with the partition, pseudonym, patient ID, accession number, original and pseudonymized study and series UIDs, modality, study and series description, series number, study date and time, institution and number of images. When pseudonymization is enabled, the pseudonym salt is written to the first line of the CSV file. Text that a spreadsheet program could take for a formula gets a single quote `'` as prefix. That is text that starts with `=`, `+`, `-` or `@`, also after leading whitespace, or with a tab or a carriage return.
+Each series found by the job is tracked as a volume with one of the statuses `Pending`, `Exported`, `Converted` (to NIfTI), `Skipped` or `Error`. The volumes of a partition are listed on the task page together with a log for skipped and failed ones. On the job page, **Export Excel** downloads a list of all volumes of the job with the partition, pseudonym, patient ID, accession number, original and pseudonymized study and series UIDs, modality, study and series description, series number, study date and time, institution and number of images. When pseudonymization is enabled, the second sheet contains the pseudonym salt.
+
+A mass transfer job can transfer at most 500,000 series by default (administrators can change this limit). How many series a job has is only known when its partitions are processed: a partition that would exceed the limit fails before anything of it is transferred, and what other partitions transferred is kept. Split the date range into several jobs in this case, or use stricter filters.
+
+#### Excel files
+
+The Excel files of mass transfer jobs and batch queries contain text unchanged, apart from the few exceptions below, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Dates and times are in the time zone of the server. Excel can't hold more than 32,767 characters in a cell, no control characters other than tabs and line breaks, and no invalid Unicode characters (e.g. U+FFFE). A longer text is shortened, with a remark at its end, and characters that are not allowed are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them. Line breaks with a carriage return (CRLF or CR, e.g. from Windows) are stored as simple ones (LF), without a note.
 
 ### 5. Download Studies
 

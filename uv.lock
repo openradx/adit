@@ -112,7 +112,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.31.0" },
+    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.32.0" },
     { name = "adrf", specifier = ">=0.1.9" },
     { name = "aiofiles", specifier = ">=24.1.0" },
     { name = "asyncinotify", specifier = ">=4.2.0" },
@@ -136,7 +136,7 @@ requires-dist = [
     { name = "django-registration-redux", specifier = ">=2.13" },
     { name = "django-revproxy", specifier = ">=0.13.0" },
     { name = "django-tables2", specifier = ">=2.7.5" },
-    { name = "djangorestframework", specifier = ">=3.15.2" },
+    { name = "djangorestframework", specifier = ">=3.18.0" },
     { name = "environs", extras = ["django"], specifier = ">=14.1.1" },
     { name = "humanize", specifier = ">=4.12.1" },
     { name = "janus", specifier = ">=2.0.0" },
@@ -224,7 +224,7 @@ requires-dist = [
 [[package]]
 name = "adit-radis-shared"
 version = "0.0.0"
-source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.31.0#6fa227f466ac4e94588b8b6e5ef59cf7b34ef32f" }
+source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.32.0#176d1422a013f9ed2ffb20535b000028afe5907f" }
 dependencies = [
     { name = "channels" },
     { name = "crispy-bootstrap5" },

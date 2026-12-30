@@ -1,25 +1,21 @@
+{# A dialog that is part of the page and opens with data-bs-toggle="modal" data-bs-target="#<id>". #}
+<c-vars :id="None" title="" />
 <div class="modal fade"
-     id="{{ modal_id }}"
+     id="{{ id }}"
      tabindex="-1"
      role="dialog"
-     aria-labelledby="message-modal-label"
+     aria-labelledby="{{ id }}_label"
      aria-hidden="true">
     <div class="modal-dialog modal-lg" role="document">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="message-modal-label">
-                    {% block modal_title %}
-                    {% endblock modal_title %}
-                </h5>
+                <h5 class="modal-title" id="{{ id }}_label">{{ title }}</h5>
                 <button type="button"
                         class="btn-close"
                         data-bs-dismiss="modal"
                         aria-label="Close"></button>
             </div>
-            <div class="modal-body">
-                {% block modal_body %}
-                {% endblock modal_body %}
-            </div>
+            <div class="modal-body">{{ slot }}</div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
             </div>

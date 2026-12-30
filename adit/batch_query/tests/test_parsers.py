@@ -223,13 +223,66 @@ def test_non_letter_modality_raises_content_error(columns):
         parse(df)
 
 
+# --- Error messages --------------------------------------------------------
+
+
+def test_error_message_names_line_and_column_of_invalid_rows(columns):
+    df = pd.DataFrame(
+        [
+            ["1001", "", "", "", "no date", "", "CT", "", "", "", ""],
+            ["1002", "", "", "", "", "", "CT", "", "", "", ""],
+            ["", "", "", "", "", "", "", "", "", "", ""],
+            ["1003", "", "no date", "", "", "no date", "CT", "", "", "", ""],
+        ],
+        columns=columns,
+    )
+
+    with pytest.raises(BatchFileContentError) as exc_info:
+        parse(df)
+
+    assert str(exc_info.value) == (
+        "Invalid data on line 2:\n"
+        "From - Date has wrong format.\n"
+        "\n"
+        "Invalid data on line 5:\n"
+        "PatientBirthDate - Date has wrong format.\n"
+        "Until - Date has wrong format.\n"
+    )
+
+
+def test_error_message_contains_errors_of_whole_row(columns):
+    df = pd.DataFrame(
+        [["1001", "", "", "", "", "", "", "", "", "", ""]],
+        columns=columns,
+    )
+
+    with pytest.raises(BatchFileContentError) as exc_info:
+        parse(df)
+
+    assert str(exc_info.value) == "Invalid data on line 2:\nMissing Modality.\n"
+
+
+def test_error_message_contains_errors_of_comma_separated_values(columns):
+    df = pd.DataFrame(
+        [["1001", "", "", "", "", "", "CT, 1, 2", "", "", "1, x", ""]],
+        columns=columns,
+    )
+
+    with pytest.raises(BatchFileContentError) as exc_info:
+        parse(df)
+
+    assert str(exc_info.value) == (
+        "Invalid data on line 2:\n"
+        "Modality - Only letters A-Z are allowed.\n"
+        "SeriesNumber - Invalid string representation of a number.\n"
+    )
+
+
 # --- Row count constraint --------------------------------------------------
 
 
 def test_exceeding_max_batch_size_raises_size_error(columns):
-    rows = [
-        [str(1000 + i), "", "", "", "", "", "CT", "", "", "", ""] for i in range(3)
-    ]
+    rows = [[str(1000 + i), "", "", "", "", "", "CT", "", "", "", ""] for i in range(3)]
     df = pd.DataFrame(rows, columns=columns)
 
     with pytest.raises(BatchFileSizeError):
@@ -237,9 +290,7 @@ def test_exceeding_max_batch_size_raises_size_error(columns):
 
 
 def test_at_max_batch_size_is_allowed(columns):
-    rows = [
-        [str(1000 + i), "", "", "", "", "", "CT", "", "", "", ""] for i in range(2)
-    ]
+    rows = [[str(1000 + i), "", "", "", "", "", "CT", "", "", "", ""] for i in range(2)]
     df = pd.DataFrame(rows, columns=columns)
 
     tasks = parse(df, max_batch_size=2)
@@ -248,9 +299,7 @@ def test_at_max_batch_size_is_allowed(columns):
 
 
 def test_no_max_batch_size_allows_any_number(columns):
-    rows = [
-        [str(1000 + i), "", "", "", "", "", "CT", "", "", "", ""] for i in range(5)
-    ]
+    rows = [[str(1000 + i), "", "", "", "", "", "CT", "", "", "", ""] for i in range(5)]
     df = pd.DataFrame(rows, columns=columns)
 
     tasks = parse(df, max_batch_size=None)

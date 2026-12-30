@@ -63,7 +63,7 @@ Version floors are from `pyproject.toml`; the exact resolved version is in `uv.l
 - **Async**: Channels 4.2+ (locked 4.3), Daphne 4.1+ (locked 4.2) (ASGI/WebSockets)
 - **Task Queue**: Procrastinate 3.0+ (locked 3.9) (PostgreSQL-backed)
 - **Frontend**: Django templates, Cotton components, HTMX, Alpine.js, Bootstrap 5
-- **API**: Django REST Framework 3.15+ (locked 3.18)
+- **API**: Django REST Framework 3.18+ (locked 3.18)
 
 ### Django Apps
 
@@ -193,6 +193,7 @@ quoted: the file is passed to the containers as is, including the quotes.
 - `C_MOVE_REFETCH_ATTEMPTS`: Rounds in which images still missing after a C-MOVE download are requested again with one IMAGE-level C-MOVE each, or one SERIES-level C-MOVE per series with missing images for a server without `image_level_find_support` (default 2, 0 disables it)
 - `C_MOVE_REFETCH_MAX_MISSING_PERCENT`: When more than this percentage of the images is missing (default 50), there is no re-fetch and the download fails with `RetriableDicomError`, also with `C_MOVE_FAIL_ON_INCOMPLETE=false`
 - `C_MOVE_FAIL_ON_INCOMPLETE`: Whether a C-MOVE download with images still missing after the re-fetch raises `IncompleteFetchError`, a `RetriableDicomError` (default `true`), or only logs a warning
+- `MASS_TRANSFER_MAX_SERIES_PER_JOB`: Series one mass transfer job can transfer (default `500000`, at most `1000000`, so that they fit on one Excel sheet). A partition that would exceed it fails before it transfers anything
 - `RECEIVER_SPOOL_TTL`, `RECEIVER_SPOOL_MAX_SIZE`: How long (default 600 s) and up to which total size (default 2048 MB) the receiver keeps C-MOVE images no worker took, for the next worker that subscribes to their study (0 for either disables it; lost when the receiver restarts)
 
 ## Git Worktrees
@@ -225,6 +226,44 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - Text/char fields: use `blank=True` alone (not `null=True`)
 - Non-string fields: use both `blank=True` and `null=True`
 - String fields with no initial value: use `default=""`
+
+### Templates and Cotton Components
+
+For each piece of markup, the first line that fits decides:
+
+1. **Page skeleton**: `{% extends %}` and `{% block %}`
+2. **Rendered from Python** (HTMX or WebSocket response, crispy layout, mail): a template named
+   `_name.html`, which pages show with `{% include %}`. It may use components, but is never a
+   component itself: rendered directly, the defaults in `<c-vars>` replace the values from the context
+3. **Takes parameters or is used more than once**: a [Cotton](https://django-cotton.com) component,
+   never `{% include ... with ... %}`
+4. **Splits up one page or layout**: `{% include %}`
+
+Template tags return values, not markup. The exception is `bootstrap_icon`.
+
+Before writing markup, look for a component:
+
+- **adit-radis-shared** (`common/templates/cotton/`): `page-heading`, `table-heading`, `pagination`,
+  `detail-row`, `action-button` (POST button with an optional confirmation), `dialog`, `help-button`,
+  `job-table`, `job-actions`, `task-actions`. What RADIS needs, too, belongs there
+- **ADIT** (`templates/cotton/` of an app): `message-modal`, `transfer-task-details`,
+  `dicom-server-infos`, `dicom-patient-infos`, `dicom-study-infos`, `dicom-studies-table`,
+  `dicom-series-table`
+
+When writing one:
+
+- Declare every attribute and named slot that the component reads, with a default:
+  `<c-vars title="" :job="None" :class="None" />` (djlint rejects `class=""`). An undeclared one falls
+  back to a page variable of the same name
+- Read only what context processors provide (`request`, `user`, `csrf_token`) from the page, pass
+  everything else as an attribute
+- Use slots, not `{% block %}`: a page can't override a block of a component
+- Pass text whose line breaks are shown (`pre-line`) as an attribute (`:text="task.log"`), as a slot
+  also contains the line breaks of the template
+- Never put a value into inline JavaScript, but into a data attribute (see `action_button.html` in
+  adit-radis-shared)
+- Test it with the `render` fixture in `adit/core/tests/test_components.py`: `from_string()` alone
+  does not compile the Cotton syntax
 
 ## Key Dependencies
 
