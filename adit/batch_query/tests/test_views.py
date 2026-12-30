@@ -72,6 +72,40 @@ def test_batch_query_job_create_view_shows_batch_file_errors(client: Client):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("patient_id,has_warning", [(1001, True), ("1001", False)])
+def test_batch_query_job_create_view_warns_about_ids_stored_as_numbers(
+    client: Client, patient_id: int | str, has_warning: bool
+):
+    user = UserFactory.create()
+    group = create_batch_query_group()
+    add_user_to_group(user, group)
+    source = DicomServerFactory.create()
+    grant_access(group, source, source=True)
+    client.force_login(user)
+
+    df = pd.DataFrame([[patient_id, "CT"]], columns=["PatientID", "Modality"])
+    payload = create_excel_file(df, "batch_query.xlsx")
+    batch_file = SimpleUploadedFile(payload["name"], payload["buffer"], payload["mimeType"])
+
+    response = client.post(
+        reverse("batch_query_job_create"),
+        {
+            "source": source.pk,
+            "project_name": "Apollo project",
+            "project_description": "Fly to the moon",
+            "batch_file": batch_file,
+        },
+        follow=True,
+    )
+
+    assert BatchQueryJob.objects.count() == 1
+    messages = [str(message) for message in response.context["messages"]]
+    assert len(messages) == int(has_warning)
+    if has_warning:
+        assert "PatientID on line 2" in messages[0]
+
+
+@pytest.mark.django_db
 def test_batch_query_job_detail_view(client):
     user = UserFactory.create(is_active=True)
     job = BatchQueryJobFactory.create(owner=user)

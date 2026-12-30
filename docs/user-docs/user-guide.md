@@ -74,7 +74,7 @@ With a Batch Query you can create a job to find data of multiple studies in a so
 Each batch query job contains several query tasks that define what studies to search for. The search terms must be specified in an Excel file (.xlsx). The first row of the Excel file must contain the header with the column titles (see below). Each of the following rows represent a query task.
 
 !!! warning "Excel Data Format"
-    If PatientID or AccessionNumber contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text or add a single quote `'` as prefix to the text cell itself.
+    If PatientID, AccessionNumber or Pseudonym contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text before you enter the IDs or add a single quote `'` as prefix to the text cell itself. If a cell contains a whole number with a format that consists only of zeros, like `0000000`, ADIT adds the zeros that Excel shows. It does not do so for any other format, e.g. `000-0000` or `0000000;-0000000`. For all other IDs that are stored as numbers, a warning appears after the job is created, as ADIT can't know if they had leading zeros.
 
 These are the columns in the batch file to execute your queries:
 
@@ -101,7 +101,7 @@ Each batch transfer job contains several transfer tasks that define what studies
 The required PatientID and StudyInstanceUID can be fetched by doing a "Batch Query". The resulting file of a batch query can be used for the batch transfer. So a batch query is usually a preparation step for a batch transfer.
 
 !!! warning "Excel Data Format"
-    If PatientID or AccessionNumber contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text or add a single quote `'` as prefix to the text cell itself.
+    If PatientID or Pseudonym contains leading zeros those are relevant as it is not a number but a text identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text before you enter the IDs or add a single quote `'` as prefix to the text cell itself. If a cell contains a whole number with a format that consists only of zeros, like `0000000`, ADIT adds the zeros that Excel shows. It does not do so for any other format, e.g. `000-0000` or `0000000;-0000000`. For all other IDs that are stored as numbers, a warning appears after the job is created, as ADIT can't know if they had leading zeros.
 
 The following columns must be defined in the batch file:
 

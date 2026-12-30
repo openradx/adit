@@ -46,6 +46,7 @@ class BatchQueryJobForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         self.batch_file_errors = None
+        self.batch_file_warning: str | None = None
         self.tasks = []
         self.save_tasks = None
 
@@ -106,6 +107,8 @@ class BatchQueryJobForm(forms.ModelForm):
                     "</a>"
                 )
             ) from err
+
+        self.batch_file_warning = parser.get_number_warning()
 
         return batch_file
 
