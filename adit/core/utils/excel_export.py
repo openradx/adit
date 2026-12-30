@@ -10,6 +10,7 @@ from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.cell import Cell, WriteOnlyCell
 from openpyxl.styles import Font
+from openpyxl.styles.numbers import FORMAT_TEXT
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -42,8 +43,9 @@ class ExcelExport:
     """An Excel file that is written row by row, so that its rows need not fit into memory.
 
     Text always ends up unchanged in string cells: Excel neither takes it for a formula nor turns
-    an ID like "0012345" into a number. What an Excel file can't hold is replaced visibly in the
-    cell and listed on a "Notes" sheet, which only exists if there is something to list.
+    an ID like "0012345" into a number, also if a user types one into such a cell. What an Excel
+    file can't hold is replaced visibly in the cell and listed on a "Notes" sheet, which only
+    exists if there is something to list.
     """
 
     def __init__(self) -> None:
@@ -101,11 +103,16 @@ class ExcelExport:
 
     def _create_cell(self, sheet: Worksheet, row: int, column: int, value: Any) -> Cell | None:
         value = _to_cell_value(value)
-        if value is None or value == "":
+        if value is None:
             return None
 
         if not isinstance(value, str):
             return WriteOnlyCell(sheet, value)
+
+        if value == "":
+            cell = WriteOnlyCell(sheet)
+            cell.number_format = FORMAT_TEXT
+            return cell
 
         text, notes = _to_cell_text(value)
         if notes:
@@ -117,9 +124,11 @@ class ExcelExport:
         cell = WriteOnlyCell(sheet, text)
         # openpyxl guesses the type from the text, e.g. a formula if it starts with "=". The quote
         # prefix is a cell style, not part of the text. It keeps the cell a string when a user
-        # edits it.
+        # edits its text, the text format when a user types a new one, e.g. an ID with leading
+        # zeros.
         cell.data_type = "s"
         cell.quotePrefix = True
+        cell.number_format = FORMAT_TEXT
         return cell
 
 

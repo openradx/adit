@@ -53,6 +53,7 @@ def test_text_is_unchanged_in_string_cell(text: str):
     cell = workbook["Data"]["A2"]
     assert (cell.data_type, cell.value) == ("s", text)
     assert cell.quotePrefix
+    assert cell.number_format == "@"
     assert workbook.sheetnames == ["Data"]
 
 
@@ -61,6 +62,7 @@ def test_number_is_number_cell(value: float):
     cell = _export(value)["Data"]["A2"]
 
     assert (cell.data_type, cell.value) == ("n", value)
+    assert cell.number_format == "General"
 
 
 @pytest.mark.parametrize(
@@ -101,6 +103,16 @@ def test_missing_value_is_empty_cell(value: str | None):
 
     assert sheet["A2"].value is None
     assert sheet["B2"].value == "x"
+
+
+def test_only_empty_text_has_text_format():
+    export = ExcelExport()
+    export.add_sheet("Data", ["text", "missing"], [["", None]])
+
+    sheet = load_workbook(BytesIO(export.save()))["Data"]
+
+    assert sheet["A2"].number_format == "@"
+    assert sheet["B2"].number_format == "General"
 
 
 def test_header_is_text():

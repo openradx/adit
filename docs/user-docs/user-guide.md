@@ -165,7 +165,7 @@ A mass transfer job can transfer at most 500,000 series by default (administrato
 
 #### Excel files
 
-The Excel files of mass transfer jobs and batch queries contain text unchanged, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Dates and times are in the time zone of the server. Excel can't hold more than 32,767 characters in a cell and no control characters. A longer text is shortened, with a remark at its end, and control characters are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them.
+The Excel files of mass transfer jobs and batch queries contain text unchanged, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Dates and times are in the time zone of the server. Excel can't hold more than 32,767 characters in a cell and no control characters. A longer text is shortened, with a remark at its end, and control characters are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them.
 
 ### 5. Download Studies
 
