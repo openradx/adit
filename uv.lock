@@ -112,7 +112,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.32.0" },
+    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.32.1" },
     { name = "adrf", specifier = ">=0.1.9" },
     { name = "aiofiles", specifier = ">=24.1.0" },
     { name = "asyncinotify", specifier = ">=4.2.0" },
@@ -224,7 +224,7 @@ requires-dist = [
 [[package]]
 name = "adit-radis-shared"
 version = "0.0.0"
-source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.32.0#176d1422a013f9ed2ffb20535b000028afe5907f" }
+source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.32.1#74b5462a9b2118e96695c0a60c673d2289be8448" }
 dependencies = [
     { name = "channels" },
     { name = "crispy-bootstrap5" },
