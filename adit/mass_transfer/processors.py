@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
 
+import pglock
 import pydicom
 from django.conf import settings
 from django.db import transaction
@@ -456,11 +457,10 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         volumes: list[MassTransferVolume],
         partition_path: Path | None,
     ) -> list[MassTransferVolume]:
-        with transaction.atomic():
-            # Partitions of a job are processed in parallel. The lock makes sure that they can't
-            # exceed the limit together.
-            MassTransferJob.objects.select_for_update(no_key=True).get(pk=job.pk)
-
+        # Partitions of a job are processed in parallel. The lock makes sure that they can't exceed
+        # the limit together, so it is released after the commit. It is not a lock on the row of
+        # the job: deleting many files takes long, and meanwhile the job must stay changeable.
+        with pglock.advisory(f"mass_transfer_job_{job.pk}_volumes"), transaction.atomic():
             limit = settings.MASS_TRANSFER_MAX_SERIES_PER_JOB
             job_volumes = MassTransferVolume.objects.filter(job=job)
             other_count = job_volumes.exclude(partition_key=partition_key).count()

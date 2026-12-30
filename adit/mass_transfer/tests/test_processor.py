@@ -1,6 +1,7 @@
 import errno
 import json
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
 from django.conf import settings
+from django.db import connection, transaction
 from django.utils import timezone
 from pydicom import Dataset
 from pytest_mock import MockerFixture
@@ -1544,6 +1546,41 @@ def test_process_keeps_volumes_if_files_cannot_be_deleted(mocker: MockerFixture,
     rmtree.assert_called_once_with(partition_path)
     export.assert_not_called()
     assert list(MassTransferVolume.objects.filter(job=env.job).values()) == volumes
+
+
+@pytest.mark.django_db(transaction=True)
+def test_process_does_not_lock_job_while_deleting_files(mocker: MockerFixture, mass_transfer_env):
+    env = mass_transfer_env
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_discover_series", return_value=[_make_discovered()]
+    )
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_export_series", side_effect=_fake_export_success
+    )
+    partition_path = _destination_base_dir(env.destination, env.job) / env.task.partition_key
+    partition_path.mkdir(parents=True)
+
+    def lock_job():
+        try:
+            with transaction.atomic():
+                jobs = MassTransferJob.objects.select_for_update(nowait=True, no_key=True)
+                return jobs.get(pk=env.job.pk)
+        finally:
+            connection.close()
+
+    def lock_job_in_other_connection(path: Path):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(lock_job).result() == env.job
+
+    rmtree = mocker.patch(
+        "adit.mass_transfer.processors.shutil.rmtree", side_effect=lock_job_in_other_connection
+    )
+
+    result = MassTransferTaskProcessor(env.task).process()
+
+    rmtree.assert_called_once_with(partition_path)
+    assert result["status"] == MassTransferTask.Status.SUCCESS
 
 
 @pytest.mark.django_db
