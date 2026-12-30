@@ -69,7 +69,7 @@ class BatchFileParser[T](ABC):
             raise BatchFileContentError(
                 self.mapping,
                 data,
-                serializer.errors,
+                cast(dict, serializer.errors),
             )
 
         return serializer.get_tasks()

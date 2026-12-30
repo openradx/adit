@@ -1,6 +1,6 @@
 from enum import Enum
-
-from rest_framework.exceptions import ErrorDetail
+from itertools import chain
+from typing import Any
 
 
 class DicomError(Exception):
@@ -115,14 +115,28 @@ class BatchFileFormatError(Exception):
 
 
 class BatchFileContentError(Exception):
-    def __init__(self, mapping, data, errors) -> None:
+    """The rows of a batch file are invalid.
+
+    Args:
+        mapping: The column name of each serializer field
+        data: The rows as passed to the serializer, each with its line numbers in "lines"
+        errors: The errors of the list serializer, either of single rows (by row index) or of
+            the whole list (as "non_field_errors")
+    """
+
+    def __init__(
+        self,
+        mapping: dict[str, str],
+        data: list[dict[str, Any]],
+        errors: dict[Any, Any],
+    ) -> None:
         super().__init__("Invalid batch data.")
 
         self.mapping = mapping
         self.data = data
         self.errors = errors
 
-        self.message = None
+        self.message: str | None = None
 
     def __str__(self) -> str:
         if self.message is None:
@@ -132,37 +146,31 @@ class BatchFileContentError(Exception):
         return self.message
 
     def build_error_message(self) -> None:
-        self.message = ""
+        if "non_field_errors" in self.errors:
+            # Errors of the whole list, only checked when all rows are valid
+            self.message = "".join(f"{error}\n" for error in self.errors["non_field_errors"])
+        else:
+            self.message = "\n".join(
+                self._build_row_message(self.data[index]["lines"], row_errors)
+                for index, row_errors in self.errors.items()
+            )
 
-        if isinstance(self.errors, dict):
-            # Comes from the list serializer (when all items itself are valid)
-            for error in self.errors["non_field_errors"]:
-                self.message += f"{error}.\n"
+    def _build_row_message(self, line_numbers: list[int], row_errors: dict[str, Any]) -> str:
+        label = "lines" if len(line_numbers) > 1 else "line"
+        message = f"Invalid data on {label} {', '.join(map(str, line_numbers))}:\n"
 
-        if isinstance(self.errors, list):
-            # Comes from the item serializer with parameter many=True
-            for num, item_errors in enumerate(self.errors):
-                if self.message:
-                    self.message += "\n"
-                if item_errors:
-                    lines: str = ", ".join(map(str, self.data[num]["lines"]))
-                    lines_label = "lines" if "," in lines else "line"
-                    self.message += f"Invalid data on {lines_label} {lines}:\n"
+        for field_name, field_errors in row_errors.items():
+            if field_name == "non_field_errors":
+                message += " ".join(field_errors) + "\n"
+                continue
 
-                    non_field_errors = item_errors.pop("non_field_errors", None)
-                    if non_field_errors:
-                        self._non_field_error_message(non_field_errors)
+            if isinstance(field_errors, dict):
+                # A list field has its errors by the index of the invalid value. Several
+                # values often have the same error, which is only shown once.
+                field_errors = dict.fromkeys(chain.from_iterable(field_errors.values()))
 
-                    for field_name in item_errors:
-                        field_errors = item_errors[field_name]
-                        self._field_error_message(field_name, field_errors)
+            # The line numbers are validated, too, but have no column
+            column_name = self.mapping.get(field_name, field_name)
+            message += f"{column_name} - {' '.join(field_errors)}\n"
 
-    def _field_error_message(self, field_name: str, field_errors: list[ErrorDetail]) -> None:
-        column_name = self.mapping[field_name]
-        assert self.message is not None
-        self.message += f"{column_name} - "
-        self.message += " ".join(field_errors) + "\n"
-
-    def _non_field_error_message(self, non_field_errors: list[ErrorDetail]):
-        assert self.message is not None
-        self.message += " ".join(non_field_errors) + "\n"
+        return message
