@@ -1,4 +1,10 @@
+import asyncio
+import threading
+from datetime import date, time
 from functools import partial
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
@@ -10,6 +16,8 @@ from asgiref.sync import async_to_sync
 from django.db import close_old_connections, connections
 from django.test.client import AsyncRequestFactory
 from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian
 from pytest_mock import MockerFixture
 from rest_framework.exceptions import NotFound
 
@@ -27,6 +35,21 @@ def _series(series_uid: str, modality: str) -> ResultDataset:
     ds.SeriesNumber = 1
     ds.Modality = modality
     return ResultDataset(ds)
+
+
+def _image(instance_number: int) -> Dataset:
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.SOPClassUID = CTImageStorage
+    ds.SOPInstanceUID = f"1.2.3.4.{instance_number}"
+    ds.StudyInstanceUID = "1.2.3"
+    ds.SeriesInstanceUID = "1.2.3.4"
+    ds.SeriesNumber = 1
+    ds.SeriesDescription = "Test"
+    ds.Modality = "CT"
+    ds.PatientID = "1001"
+    return ds
 
 
 @pytest.fixture
@@ -149,9 +172,7 @@ def test_fetch_put_study_rechecks_access_and_raises_not_found(
     user = user_with_download_rights
     server = DicomServerFactory.create()  # not granted -> inaccessible
 
-    operator_cls = mocker.patch(
-        "adit.selective_transfer.utils.dicom_downloader.DicomOperator"
-    )
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
 
     downloader = DicomDownloader(server_id=str(server.pk))
     with pytest.raises(NotFound, match=r"Invalid DICOM server\."):
@@ -195,3 +216,110 @@ def test_fetch_put_study_fetches_whole_study_without_pseudonym(
     operator_mock.fetch_study.assert_called_once()
     operator_mock.find_series.assert_not_called()
     operator_mock.fetch_series.assert_not_called()
+
+
+def _start_download(downloader: DicomDownloader, mocker: MockerFixture):
+    return downloader.download_study(
+        user=mocker.MagicMock(),
+        patient_id="1001",
+        study_uid="1.2.3",
+        study_params={
+            "pseudonym": "",
+            "trial_protocol_id": "",
+            "trial_protocol_name": "",
+            "study_date": date(2024, 1, 1),
+            "study_time": time(1, 2, 3),
+            "study_modalities": ["CT"],
+        },
+        download_folder=Path("download"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_download_contains_all_images_when_fetching_is_faster_than_zipping(
+    mocker: MockerFixture,
+):
+    image_count = 1500
+    all_fetched = threading.Event()
+
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, image_count + 1):
+            callback(_image(i))
+        all_fetched.set()
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    # Zipping only starts with wait_until_ready, so all images are waiting in the queue by then
+    assert await asyncio.to_thread(all_fetched.wait, 30)
+    await downloader.wait_until_ready()
+    content = b"".join([chunk async for chunk in stream])
+
+    names = ZipFile(BytesIO(content)).namelist()
+    assert len(set(names)) == image_count
+    assert not any("error.txt" in name for name in names)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_started", [True, False])
+async def test_aborted_download_keeps_no_images(mocker: MockerFixture, has_started: bool):
+    aborted = threading.Event()
+    all_fetched = threading.Event()
+
+    def fetch_study(patient_id, study_uid, callback):
+        if has_started:
+            for i in range(1, 11):
+                callback(_image(i))
+        aborted.wait(30)
+        for i in range(11, 21):
+            callback(_image(i))
+        all_fetched.set()
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    try:
+        if has_started:
+            await downloader.wait_until_ready()
+            await anext(stream)
+            await stream.aclose()
+        else:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(downloader.wait_until_ready(), 0.1)
+    finally:
+        aborted.set()
+
+    assert await asyncio.to_thread(all_fetched.wait, 30)
+    # Let the event loop run what the fetching thread scheduled
+    await asyncio.sleep(0.1)
+    queued = [downloader.queue.get_nowait() for _ in range(downloader.queue.qsize())]
+    assert [ds for ds in queued if ds is not None] == []
+
+
+@pytest.mark.asyncio
+async def test_aborted_download_keeps_end_marker_when_all_images_were_fetched(
+    mocker: MockerFixture,
+):
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, 11):
+            callback(_image(i))
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    await downloader.wait_until_ready()
+    await anext(stream)
+    # The fetching tasks have ended, so nobody else adds the marker again
+    await asyncio.gather(*downloader._tasks)
+    await stream.aclose()
+
+    assert downloader.queue.get_nowait() is None
