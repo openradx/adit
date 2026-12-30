@@ -369,15 +369,8 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
             operator.close()
 
             # Create PENDING volumes so they appear in the UI immediately
-            volumes = self._create_pending_volumes(discovered, job, pseudonymizer)
-
-            # Clean up on retry. Not before the new volumes are accepted: a partition that is
-            # refused because of the series limit must keep what it already transferred.
-            if output_base:
-                partition_path = output_base / self.mass_task.partition_key
-                if partition_path.exists():
-                    shutil.rmtree(partition_path)
-
+            partition_path = output_base / self.mass_task.partition_key if output_base else None
+            volumes = self._create_pending_volumes(discovered, job, pseudonymizer, partition_path)
             grouped_volumes = self._group_volumes(volumes)
 
             # Transfer: fetch series grouped by study
@@ -398,8 +391,11 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         discovered: list[DiscoveredSeries],
         job: MassTransferJob,
         pseudonymizer: Pseudonymizer | None,
+        partition_path: Path | None = None,
     ) -> list[MassTransferVolume]:
-        """Bulk-create PENDING volumes for all discovered series, replacing those of a former run.
+        """Bulk-create PENDING volumes for all discovered series.
+
+        Replaces the volumes of a former run and deletes its files in partition_path.
 
         Handles all three pseudonym modes:
         - Deterministic (linked): same patient always gets same pseudonym.
@@ -451,11 +447,14 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 )
             )
 
-        return self._replace_volumes(job, self.mass_task.partition_key, volumes)
+        return self._replace_volumes(job, self.mass_task.partition_key, volumes, partition_path)
 
     @staticmethod
     def _replace_volumes(
-        job: MassTransferJob, partition_key: str, volumes: list[MassTransferVolume]
+        job: MassTransferJob,
+        partition_key: str,
+        volumes: list[MassTransferVolume],
+        partition_path: Path | None,
     ) -> list[MassTransferVolume]:
         with transaction.atomic():
             # Partitions of a job are processed in parallel. The lock makes sure that they can't
@@ -474,7 +473,14 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 )
 
             job_volumes.filter(partition_key=partition_key).delete()
-            return MassTransferVolume.objects.bulk_create(volumes)
+            new_volumes = MassTransferVolume.objects.bulk_create(volumes)
+
+            # The files go last, but inside the transaction: a partition above the limit keeps
+            # them, and if they can't be deleted, the volumes that describe them are kept, too.
+            if partition_path and partition_path.exists():
+                shutil.rmtree(partition_path)
+
+            return new_volumes
 
     @staticmethod
     def _group_volumes(

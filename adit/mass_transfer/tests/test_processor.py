@@ -823,7 +823,7 @@ def _make_process_env(
     mocker.patch.object(
         MassTransferTaskProcessor,
         "_replace_volumes",
-        side_effect=lambda job, partition_key, volumes: volumes,
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
     mocker.patch.object(MassTransferVolume, "save")
 
@@ -876,7 +876,7 @@ def _make_process_env_server_dest(
     mocker.patch.object(
         MassTransferTaskProcessor,
         "_replace_volumes",
-        side_effect=lambda job, partition_key, volumes: volumes,
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
     mocker.patch.object(MassTransferVolume, "save")
 
@@ -1044,7 +1044,9 @@ def test_process_server_destination_cleans_volumes_on_retry(mocker: MockerFixtur
     mocker.patch.object(processor, "_discover_series", return_value=series)
 
     replace_volumes = mocker.patch.object(
-        processor, "_replace_volumes", side_effect=lambda job, partition_key, volumes: volumes
+        processor,
+        "_replace_volumes",
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
 
     mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
@@ -1052,7 +1054,9 @@ def test_process_server_destination_cleans_volumes_on_retry(mocker: MockerFixtur
     processor.process()
 
     mass_task = processor.mass_task
-    replace_volumes.assert_called_once_with(mass_task.job, mass_task.partition_key, mocker.ANY)
+    replace_volumes.assert_called_once_with(
+        mass_task.job, mass_task.partition_key, mocker.ANY, None
+    )
 
 
 def test_process_server_destination_closes_dest_operator(mocker: MockerFixture):
@@ -1512,6 +1516,33 @@ def test_process_keeps_transferred_data_above_series_limit(
         MassTransferTaskProcessor(env.task).process()
 
     assert (partition_path / "image.dcm").exists()
+    assert list(MassTransferVolume.objects.filter(job=env.job).values()) == volumes
+
+
+@pytest.mark.django_db
+def test_process_keeps_volumes_if_files_cannot_be_deleted(mocker: MockerFixture, mass_transfer_env):
+    env = mass_transfer_env
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_discover_series", return_value=[_make_discovered()]
+    )
+    export = mocker.patch.object(
+        MassTransferTaskProcessor, "_export_series", side_effect=_fake_export_success
+    )
+    MassTransferTaskProcessor(env.task).process()
+    volumes = list(MassTransferVolume.objects.filter(job=env.job).values())
+    partition_path = _destination_base_dir(env.destination, env.job) / env.task.partition_key
+    partition_path.mkdir(parents=True, exist_ok=True)
+    export.reset_mock()
+
+    rmtree = mocker.patch(
+        "adit.mass_transfer.processors.shutil.rmtree", side_effect=OSError("Folder is in use")
+    )
+    with pytest.raises(OSError, match="Folder is in use"):
+        MassTransferTaskProcessor(env.task).process()
+
+    rmtree.assert_called_once_with(partition_path)
+    export.assert_not_called()
     assert list(MassTransferVolume.objects.filter(job=env.job).values()) == volumes
 
 
@@ -2190,7 +2221,7 @@ def test_create_pending_volumes_no_anonymization(mocker: MockerFixture):
     mocker.patch.object(
         MassTransferTaskProcessor,
         "_replace_volumes",
-        side_effect=lambda job, partition_key, volumes: volumes,
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
 
     series = [
@@ -2215,7 +2246,7 @@ def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
     mocker.patch.object(
         MassTransferTaskProcessor,
         "_replace_volumes",
-        side_effect=lambda job, partition_key, volumes: volumes,
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
 
     ps = Pseudonymizer()
