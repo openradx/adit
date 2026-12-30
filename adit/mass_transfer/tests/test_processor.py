@@ -2610,6 +2610,78 @@ def test_process_output_path_includes_job_folder(mocker: MockerFixture, tmp_path
     assert expected_prefix in str(export_paths[0])
 
 
+def _process_series_without_number(
+    mocker: MockerFixture, processor: MassTransferTaskProcessor
+) -> tuple[str, dict]:
+    """Run process() on a sample image whose series has no SeriesNumber.
+
+    Returns the original SeriesInstanceUID and the result of process().
+    """
+    sample_file = next((Path(settings.BASE_PATH) / "samples" / "dicoms").rglob("*.dcm"))
+    series_uid = str(read_dataset(sample_file).SeriesInstanceUID)
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=series_uid, series_number=None)],
+    )
+
+    def fetch_series(*, callback, **kwargs):
+        callback(read_dataset(sample_file))
+
+    operator_class = mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    operator_class.return_value.fetch_series.side_effect = fetch_series
+    processor.mass_task.job.trial_protocol_id = ""
+    processor.mass_task.job.trial_protocol_name = ""
+
+    return series_uid, processor.process()
+
+
+@pytest.mark.parametrize("pseudonym_salt", ["some-salt", ""])
+def test_process_names_folder_after_pseudonymized_series_uid(
+    mocker: MockerFixture, tmp_path: Path, pseudonym_salt: str
+):
+    processor = _make_process_env(mocker, tmp_path, pseudonym_salt=pseudonym_salt)
+
+    original_uid, result = _process_series_without_number(mocker, processor)
+
+    assert result["status"] == MassTransferTask.Status.SUCCESS
+    [file_path] = (tmp_path / "output").rglob("*.dcm")
+    assert original_uid not in str(file_path)
+    assert file_path.parent.name == f"Axial_{read_dataset(file_path).SeriesInstanceUID}"
+
+
+def test_process_names_nifti_folder_after_pseudonymized_series_uid(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path, convert_to_nifti=True)
+    converted: list[tuple[str, Path]] = []
+
+    def fake_convert(volume: MassTransferVolume, dicom_dir: Path, output_path: Path) -> list[Path]:
+        [dicom_file] = dicom_dir.glob("*.dcm")
+        converted.append((str(read_dataset(dicom_file).SeriesInstanceUID), output_path))
+        return []
+
+    mocker.patch.object(processor, "_convert_series", side_effect=fake_convert)
+
+    original_uid, _ = _process_series_without_number(mocker, processor)
+
+    [(pseudonymized_uid, output_path)] = converted
+    assert original_uid not in str(output_path)
+    assert output_path.name == f"Axial_{pseudonymized_uid}"
+
+
+def test_process_names_folder_after_original_series_uid_without_pseudonymization(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path, pseudonymize=False, pseudonym_salt="")
+
+    original_uid, result = _process_series_without_number(mocker, processor)
+
+    assert result["status"] == MassTransferTask.Status.SUCCESS
+    [file_path] = (tmp_path / "output").rglob("*.dcm")
+    assert file_path.parent.name == f"Axial_{original_uid}"
+
+
 # ---------------------------------------------------------------------------
 # Final attempt: a failing series is skipped, the partition continues
 # ---------------------------------------------------------------------------
