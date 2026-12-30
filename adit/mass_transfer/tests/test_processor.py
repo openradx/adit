@@ -2611,8 +2611,7 @@ def test_process_output_path_includes_job_folder(mocker: MockerFixture, tmp_path
 
 
 # ---------------------------------------------------------------------------
-# final-attempt-continue tests (see
-# docs/.../mass-transfer-final-attempt-continue-design.md)
+# Final attempt: a failing series is skipped, the partition continues
 # ---------------------------------------------------------------------------
 
 
