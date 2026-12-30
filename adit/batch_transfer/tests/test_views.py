@@ -142,6 +142,37 @@ def test_batch_file_errors_are_shown(client: Client):
 
 
 @pytest.mark.django_db
+def test_ids_stored_as_numbers_cause_warning(client: Client):
+    user = UserFactory.create()
+    group = create_batch_transfer_group()
+    add_user_to_group(user, group)
+
+    form_data = create_form_data()
+    source_server = DicomServer.objects.get(pk=form_data["source"])
+    destination_server = DicomServer.objects.get(pk=form_data["destination"])
+    grant_access(group, source_server, source=True)
+    grant_access(group, destination_server, destination=True)
+
+    client.force_login(user)
+
+    df = pd.DataFrame(
+        [[1001, "1.2.3", "pseudo1"]],
+        columns=["PatientID", "StudyInstanceUID", "Pseudonym"],
+    )
+    payload = create_excel_file(df, "batch_transfer.xlsx")
+    batch_file = SimpleUploadedFile(payload["name"], payload["buffer"], payload["mimeType"])
+
+    response = client.post(
+        reverse("batch_transfer_job_create"), form_data | {"batch_file": batch_file}, follow=True
+    )
+
+    assert BatchTransferJob.objects.count() == 1
+    messages = [str(message) for message in response.context["messages"]]
+    assert len(messages) == 1
+    assert "PatientID on line 2" in messages[0]
+
+
+@pytest.mark.django_db
 def test_batch_transfer_job_list_view(client: Client):
     user = UserFactory.create(is_active=True)
     client.force_login(user)

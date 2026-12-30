@@ -18,9 +18,11 @@
     <p>
         <strong class="text-danger">Cave!</strong>
         <br />
-        If PatientID or AccessionNumber contains leading zeros those are relevant as it is not a number but a text
-        identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text or
-        add a single quote ' as prefix to the text cell itself.
+        If PatientID or Pseudonym contains leading zeros those are relevant as it is not a number but a text
+        identifier. So make sure that your Excel file does not remove those leading zeros by setting the column type to text
+        before you enter the IDs or add a single quote ' as prefix to the text cell itself. If a cell contains a number with a
+        format like 0000000, ADIT adds the zeros that Excel shows. For IDs that are stored as any other number, a warning
+        appears after the job is created, as ADIT can't know if they had leading zeros.
     </p>
     <p>
         The following columns must be defined in the batch file:

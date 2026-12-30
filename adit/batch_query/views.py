@@ -84,7 +84,12 @@ class BatchQueryJobCreateView(BatchQueryLockedMixin, DicomJobCreateView):
         return initial
 
     def form_valid(self, form):
-        return super().form_valid(form, settings.START_BATCH_QUERY_UNVERIFIED)
+        response = super().form_valid(form, settings.START_BATCH_QUERY_UNVERIFIED)
+
+        if form.batch_file_warning:
+            messages.warning(self.request, form.batch_file_warning)
+
+        return response
 
 
 class BatchQueryJobDetailView(BatchQueryLockedMixin, DicomJobDetailView):
