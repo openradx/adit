@@ -9,10 +9,10 @@
 {% block heading %}
     <c-page-heading title="Mass Transfer Job">
         <c-slot name="right">
-            <a href="{% url 'mass_transfer_job_csv_export' job.pk %}"
+            <a href="{% url 'mass_transfer_job_excel_export' job.pk %}"
                class="btn btn-outline-primary">
                 {% bootstrap_icon "download" %}
-                Export CSV
+                Export Excel
             </a>
             <a href="{% url 'mass_transfer_job_list' %}" class="btn btn-secondary">
                 {% bootstrap_icon "list" %}

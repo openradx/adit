@@ -1,18 +1,19 @@
-from io import BytesIO
 from typing import Any, cast
 
 from adit_radis_shared.common.mixins import PageSizeSelectMixin, RelatedFilterMixin
 from adit_radis_shared.common.types import AuthenticatedHttpRequest
 from adit_radis_shared.common.views import BaseUpdatePreferencesView
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http.response import HttpResponse
+from django.shortcuts import redirect
 from django.urls import reverse_lazy
 from django.views.generic import DetailView
 from django.views.generic.base import View
 from django.views.generic.detail import SingleObjectMixin
 from django_tables2 import SingleTableMixin
 
+from adit.core.utils.excel_export import TooManyRowsError, create_excel_response
 from adit.core.views import (
     DicomJobCancelView,
     DicomJobCreateView,
@@ -34,7 +35,7 @@ from .forms import BatchQueryJobForm
 from .mixins import BatchQueryLockedMixin
 from .models import BatchQueryJob, BatchQueryTask
 from .tables import BatchQueryJobTable, BatchQueryResultTable, BatchQueryTaskTable
-from .utils.exporters import write_results
+from .utils.exporters import export_results
 
 BATCH_QUERY_SOURCE = "batch_query_source"
 BATCH_QUERY_URGENT = "batch_query_urgent"
@@ -197,13 +198,10 @@ class BatchQueryResultDownloadView(
         job = cast(BatchQueryJob, self.get_object())
         self.object = job
 
-        file = BytesIO()
-        write_results(job, file)
+        try:
+            export = export_results(job)
+        except TooManyRowsError as err:
+            messages.error(request, f"The results can't be exported. {err}")
+            return redirect(job)
 
-        response = HttpResponse(
-            content=file.getvalue(),
-            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-        filename = f"batch_query_job_{job.pk}_results.xlsx"
-        response["Content-Disposition"] = f"attachment;filename={filename}"
-        return response
+        return create_excel_response(export, f"batch_query_job_{job.pk}_results.xlsx")
