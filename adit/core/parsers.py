@@ -150,15 +150,18 @@ class BatchFileParser[T](ABC):
         return decode_cell_text(text.strip())
 
     def _get_number_text(self, field: str, cell: Any, line: int) -> str:
-        if cell.value != int(cell.value):
-            return str(cell.value)
+        number = cell.value
+        is_integer = number == int(number)
+        if is_integer:
+            number = int(number)
 
-        text = str(int(cell.value))
         if field in self.identifier_fields:
-            if _ZERO_PADDED_FORMAT.fullmatch(cell.number_format):
-                return text.zfill(len(cell.number_format))
+            if is_integer and _ZERO_PADDED_FORMAT.fullmatch(cell.number_format):
+                # The format has a zero for each digit, a minus sign comes on top
+                sign = "-" if number < 0 else ""
+                return sign + str(abs(number)).zfill(len(cell.number_format))
             self._number_lines.setdefault(self.mapping[field], []).append(line)
-        return text
+        return str(number)
 
     # Method that can be overridden to adapt the value for a specific field
     def transform_value(self, field: str, value: str):

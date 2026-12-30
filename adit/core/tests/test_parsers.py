@@ -69,7 +69,23 @@ def test_leading_zeros_shown_by_number_format_are_restored():
     assert warning is None
 
 
-@pytest.mark.parametrize("number_format", ["General", "0", "#,##0", "0.00"])
+def test_minus_sign_does_not_count_as_digit_of_number_format():
+    tasks, warning = parse([["PatientID", "Modality"], [-12, "CT"]], {"A2": "00000"})
+
+    assert tasks[0].patient_id == "-00012"
+    assert warning is None
+
+
+@pytest.mark.parametrize("number_format", ["General", "00000"])
+def test_identifiers_stored_as_fractional_numbers_cause_warning(number_format: str):
+    tasks, warning = parse([["PatientID", "Modality"], [12.5, "CT"]], {"A2": number_format})
+
+    assert tasks[0].patient_id == "12.5"
+    assert warning is not None
+    assert "(PatientID on line 2)" in warning
+
+
+@pytest.mark.parametrize("number_format", ["General", "0", "#,##0", "0.00", "0000000;-0000000"])
 def test_identifiers_stored_as_plain_numbers_cause_warning(number_format: str):
     tasks, warning = parse(
         [
