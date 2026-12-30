@@ -44,6 +44,23 @@ class TestPseudonymizer:
         assert ds.PatientID == pseudonym
         assert ds.PatientName == pseudonym
 
+    @pytest.mark.parametrize("seed", [None, "some-seed"])
+    def test_pseudonymize_series_uid_matches_pseudonymized_dataset(self, seed: str | None):
+        pseudonymizer = Pseudonymizer(seed=seed)
+        ds = create_base_dataset()
+        original_uid = str(ds.SeriesInstanceUID)
+
+        series_uid = pseudonymizer.pseudonymize_series_uid(original_uid)
+        pseudonymizer.pseudonymize(ds, "TEST_PSEUDONYM")
+
+        assert series_uid == ds.SeriesInstanceUID
+        assert series_uid != original_uid
+
+    def test_pseudonymize_series_uid_accepts_nonconformant_uid(self, pseudonymizer: Pseudonymizer):
+        series_uid = pseudonymizer.pseudonymize_series_uid("not-a-uid")
+
+        assert UID(series_uid).is_valid
+
     def test_pseudonymize_with_empty_pseudonym_raises_error(self, pseudonymizer: Pseudonymizer):
         ds = create_base_dataset()
 

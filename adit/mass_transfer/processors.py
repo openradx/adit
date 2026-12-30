@@ -602,10 +602,14 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                     volume.study_description,
                     volume.study_datetime,
                 )
+                series_uid = volume.series_instance_uid
+                if pseudonymizer:
+                    # With the original UID, the series could be identified in the PACS
+                    series_uid = pseudonymizer.pseudonymize_series_uid(series_uid)
                 series_folder = _series_folder_name(
                     volume.series_description,
                     volume.series_number,
-                    volume.series_instance_uid,
+                    series_uid,
                 )
                 output_path = (
                     output_base

@@ -161,6 +161,8 @@ Example:
 
 Each series found by the job is tracked as a volume with one of the statuses `Pending`, `Exported`, `Converted` (to NIfTI), `Skipped` or `Error`. The volumes of a partition are listed on the task page together with a log for skipped and failed ones. On the job page, **Export Excel** downloads a list of all volumes of the job with the partition, pseudonym, patient ID, accession number, original and pseudonymized study and series UIDs, modality, study and series description, series number, study date and time, institution and number of images. When pseudonymization is enabled, the second sheet contains the pseudonym salt.
 
+In a destination folder, each series gets its own folder, named after the series description and the series number. If a series has no number, its Series Instance UID is used instead, in pseudonymized jobs the pseudonymized one. Series of a study with the same description and number share a folder.
+
 A mass transfer job can transfer at most 500,000 series by default (administrators can change this limit). How many series a job has is only known when its partitions are processed: a partition that would exceed the limit fails before anything of it is transferred, and what other partitions transferred is kept. Split the date range into several jobs in this case, or use stricter filters.
 
 #### Excel files
