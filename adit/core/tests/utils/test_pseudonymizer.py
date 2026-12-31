@@ -231,6 +231,63 @@ class TestBirthDate:
         assert "PatientBirthDateInAlternativeCalendar" not in ds
         assert "PatientDeathDateInAlternativeCalendar" not in ds
 
+    @pytest.mark.parametrize(
+        "creator, group, offset, vr, value",
+        [
+            ("DLX_PATNT_01", 0x0011, 0x01, "LT", "01/01/1980"),
+            ("SIEMENS RA GEN", 0x0011, 0x30, "LO", "19800101"),
+            ("SIEMENS CM VA0  CMS", 0x0013, 0x30, "DA", "19800101"),
+            ("SIEMENS CM VA0  CMS", 0x0013, 0x30, "UN", b"19800101"),
+        ],
+    )
+    def test_private_birth_date_is_removed(
+        self, pseudonymizer: Pseudonymizer, creator: str, group: int, offset: int, vr: str, value
+    ):
+        ds = create_base_dataset()
+        item = Dataset()
+        for dataset in [ds, item]:
+            # The first block belongs to another creator, so the real one gets another number
+            dataset.private_block(group, "OTHER", create=True).add_new(offset, "LO", "keep")
+            dataset.private_block(group, creator, create=True).add_new(offset, vr, value)
+        ds.RequestAttributesSequence = [item]
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        for dataset in [ds, ds.RequestAttributesSequence[0]]:
+            assert offset not in dataset.private_block(group, creator)
+            assert dataset.private_block(group, "OTHER")[offset].value == "keep"
+
+    @pytest.mark.parametrize(
+        "keyword, value", [("Date", "19800101"), ("DateTime", "19800101101500.000000+0100")]
+    )
+    def test_birth_date_in_structured_report(self, keyword: str, value: str):
+        def create_item(code: str) -> Dataset:
+            concept = Dataset()
+            concept.CodeValue = code
+            concept.CodingSchemeDesignator = "DCM"
+            item = Dataset()
+            item.ValueType = keyword.upper()
+            item.ConceptNameCodeSequence = [concept]
+            setattr(item, keyword, value)
+            return item
+
+        ds = create_base_dataset()
+        ds.PatientBirthDate = "19800101"
+        ds.InstanceCreationDate = "19800101"
+        container = Dataset()
+        # Subject Birth Date and Study Date
+        container.ContentSequence = [create_item("121031"), create_item("111060")]
+        ds.ContentSequence = [container]
+
+        Pseudonymizer(seed="seed").pseudonymize(ds, "PSEUDO")
+
+        birth_date, study_date = (
+            str(item[keyword].value)[:8] for item in ds.ContentSequence[0].ContentSequence
+        )
+        assert abs(_parse(birth_date) - _parse(ds.PatientBirthDate)) <= timedelta(days=1)
+        assert abs(_parse(study_date) - _parse(ds.InstanceCreationDate)) <= timedelta(days=1)
+        assert abs(_parse(birth_date) - _parse(study_date)) > timedelta(days=1)
+
 
 class TestComputePseudonym:
     def test_deterministic_same_seed(self):

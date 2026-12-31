@@ -21,6 +21,16 @@ _PSEUDONYM_ALPHABET = string.ascii_uppercase + string.digits  # A-Z0-9
 _MIN_BIRTH_DATE_OFFSET_HOURS = 62 * 24
 _MAX_BIRTH_DATE_OFFSET_HOURS = 730 * 24
 
+# The concept (DCM, 121031) "Subject Birth Date" of structured reports
+_BIRTH_DATE_CONCEPT = ("DCM", "121031")
+
+# Private creator, group and element offset of the birth dates in pydicom's private dictionary
+_PRIVATE_BIRTH_DATES = {
+    ("DLX_PATNT_01", 0x0011, 0x01),
+    ("SIEMENS CM VA0 CMS", 0x0013, 0x30),
+    ("SIEMENS RA GEN", 0x0011, 0x30),
+}
+
 
 def compute_pseudonym(seed: str, identifier: str, length: int) -> str:
     """Derive a pseudonym from a seed and identifier using SHA-256.
@@ -65,19 +75,57 @@ class BirthDateAnonymizer(ElementAnonymizer):
         self._randomizer = Randomizer(seed)
 
     def __call__(self, dataset: Dataset, data_element: DataElement) -> bool:
-        if data_element.keyword != "PatientBirthDate":
+        if not self._is_birth_date(dataset, data_element):
             return False
 
         offset_range = _MAX_BIRTH_DATE_OFFSET_HOURS - _MIN_BIRTH_DATE_OFFSET_HOURS
         # Old images may have the format YYYY.MM.DD
         birth_date = str(data_element.value).replace(".", "")
+        if data_element.VR == "DT":
+            birth_date = birth_date[:8]
         random_int = self._randomizer.to_int(f"birth_date_offset{birth_date}")
         offset_hours = _MIN_BIRTH_DATE_OFFSET_HOURS + random_int % offset_range
         # Also shifts PatientBirthTime
         return DateTimeAnonymizer(-offset_hours)(dataset, data_element)
 
+    def _is_birth_date(self, dataset: Dataset, data_element: DataElement) -> bool:
+        if data_element.keyword == "PatientBirthDate":
+            return True
+        if data_element.keyword not in ("Date", "DateTime"):
+            return False
+        # A content item of a structured report can't be removed, as others may refer to it by
+        # its position.
+        return any(
+            (concept.get("CodingSchemeDesignator"), concept.get("CodeValue")) == _BIRTH_DATE_CONCEPT
+            for concept in dataset.get("ConceptNameCodeSequence") or []
+        )
+
     def describe_actions(self) -> Iterator[str]:
-        yield "Replace PatientBirthDate with a date that precedes the original"
+        yield "Replace the birth date with a date that precedes the original"
+
+
+class PrivateBirthDateStripper(ElementAnonymizer):
+    """Removes private elements that are known to contain the birth date.
+
+    dicognito leaves them unchanged or shifts them by the offset of the other dates.
+    """
+
+    def __call__(self, dataset: Dataset, data_element: DataElement) -> bool:
+        tag = data_element.tag
+        if not tag.is_private or tag.is_private_creator:
+            return False
+
+        creator = dataset.get((tag.group, tag.element >> 8))
+        # Compare regardless of the number of spaces inside the name
+        name = " ".join(str(creator.value).split()) if creator else ""
+        if (name, tag.group, tag.element & 0xFF) not in _PRIVATE_BIRTH_DATES:
+            return False
+
+        del dataset[tag]
+        return True
+
+    def describe_actions(self) -> Iterator[str]:
+        yield "Remove private elements with the birth date"
 
 
 class Pseudonymizer:
@@ -111,6 +159,7 @@ class Pseudonymizer:
         for element in settings.SKIP_ELEMENTS_ANONYMIZATION:
             anonymizer.add_element_handler(ValueKeeper(element))
         anonymizer.add_element_handler(BirthDateAnonymizer(seed))
+        anonymizer.add_element_handler(PrivateBirthDateStripper())
         # Free text that dicognito doesn't recognize as dates
         anonymizer.add_element_handler(
             UnwantedElementsStripper(
