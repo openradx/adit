@@ -186,7 +186,7 @@ quoted: the file is passed to the containers as is, including the quotes.
 - `CALLING_AE_TITLE`: ADIT's DICOM Application Entity title (required; `example.env` uses `ADIT1DEV`)
 - `RECEIVER_AE_TITLE`: C-STORE receiver AE title (required; `example.env` uses `ADIT1DEV`)
 - `EXCLUDE_MODALITIES`: Modalities skipped when a study is transferred or downloaded pseudonymized via the web UI; does not affect the client (default empty; `example.env` sets `PR,SR`)
-- `ANONYMIZATION_SEED`: Secret from which the DICOM Upload derives the seed of each user and pseudonym (`adit/upload/utils/anonymizer_seed.py`); the browser only gets the derived one
+- `ANONYMIZATION_SEED`: Secret from which the DICOM Upload derives the seed of each user and pseudonym (`adit/upload/utils/anonymizer_seed.py`); the browser only gets the derived one (at least 32 random characters in production)
 - `PSEUDONYMIZATION_SALT`: Secret salt that makes pseudonymization with a user-provided pseudonym (selective and batch transfer, direct download, DICOMweb) repeatable: the same pseudonym always gets the same replaced UIDs and date shift (at least 32 random characters; default empty: both differ per task and request; changing it breaks the link to earlier data)
 - `MOUNT_DIR`: Directory for mounting download folders
 - `DICOM_TASK_STALLED_WORKER_GRACE_SECONDS`: Seconds without worker heartbeat before an `IN_PROGRESS` task counts as abandoned (default 30, never lower)
