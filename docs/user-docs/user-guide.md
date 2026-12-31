@@ -122,10 +122,16 @@ The **Transfer scope** of the form has the following fields:
 - **Destination**: A DICOM server or a folder.
 - **Start date** / **End date**: The study date range to cover.
 - **Partition granularity**: The date range is split into **Daily** or **Weekly** partitions. Each partition becomes one task of the job, so partitions are processed in parallel and can be retried individually.
-- **Pseudonymize**: Enabled by default. Only users with the "Can transfer unpseudonymized" permission can switch it off. Pseudonyms are derived from the patient ID and the **Pseudonym salt**. Keep the pre-filled salt so that the same patient gets the same pseudonym within the job. To give the same patients the same pseudonyms as in one of your previous jobs, choose that job under **Same pseudonyms as in** or paste its salt. The data of both jobs can then be linked, so only do this within the same project. Leave the salt blank to pseudonymize each study independently without an association between patient IDs and pseudonyms.
 - **Trial ID** / **Trial name**: Stored in the DICOM header of the transferred data.
 - **Convert to NIfTI**: Only available when the destination is a folder. Exported series are converted to NIfTI format using dcm2niix. Series of the modalities SR, KO and PR cannot be converted and are skipped.
 - **Send Email when job is finished**
+
+Under **Pseudonymization**, **Pseudonymize** is enabled by default. Only users with the "Can transfer unpseudonymized" permission can switch it off. Then choose which pseudonyms the patients get:
+
+- **New pseudonyms for this job** (default): A patient has the same pseudonym in all studies of the job, but a different one in other jobs.
+- **Same pseudonyms as in one of your previous jobs**: For more data of the same project. The data of both jobs can then be linked.
+- **Pseudonyms from a specific salt**: Pseudonyms are derived from the patient ID and a salt. With the salt of another job, which you find on the page of that job, patients get the same pseudonyms as there. The data of both jobs can then be linked.
+- **Random pseudonym for each study**: Studies of the same patient can't be recognized as belonging together.
 
 The **Filters (JSON)** field takes a JSON array of filter objects. Each filter object can contain the following keys:
 

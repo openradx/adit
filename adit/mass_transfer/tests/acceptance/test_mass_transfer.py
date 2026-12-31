@@ -123,7 +123,7 @@ def test_pseudonymized_mass_transfer_to_server(
     # Without can_transfer_unpseudonymized pseudonymization can't be switched off.
     expect(page.get_by_label("Pseudonymize")).to_be_checked()
     expect(page.get_by_label("Pseudonymize")).to_be_disabled()
-    expect(page.get_by_label("Pseudonym salt")).to_be_visible()
+    expect(page.get_by_label("New pseudonyms for this job")).to_be_checked()
     _fill_mass_transfer_form(page, pseudonymize=True)
 
     _run_mass_transfer_workers()
@@ -220,14 +220,19 @@ def test_job_with_same_pseudonyms_as_previous_job(page: Page, live_server: LiveS
     previous = MassTransferJobFactory.create(owner=user, pseudonym_salt="old-salt")
 
     page.goto(live_server.url + "/mass-transfer/jobs/new/")
-    select = page.get_by_label("Same pseudonyms as in")
-    salt = page.get_by_label("Pseudonym salt")
-    expect(salt).to_be_visible()
-    page.get_by_label("Pseudonymize").uncheck()
-    expect(select).to_be_hidden()
-    page.get_by_label("Pseudonymize").check()
-    select.select_option(str(previous.pk))
+    previous_job = page.get_by_label("Previous job", exact=True)
+    salt = page.get_by_label("Pseudonym salt", exact=True)
+    expect(page.get_by_label("New pseudonyms for this job")).to_be_checked()
+    expect(previous_job).to_be_hidden()
     expect(salt).to_be_hidden()
+    page.get_by_label("Pseudonyms from a specific salt").check()
+    expect(salt).to_be_visible()
+    page.get_by_label("Same pseudonyms as in one of your previous jobs").check()
+    expect(salt).to_be_hidden()
+    page.get_by_label("Pseudonymize").uncheck()
+    expect(previous_job).to_be_hidden()
+    page.get_by_label("Pseudonymize").check()
+    previous_job.select_option(str(previous.pk))
 
     # The server rejects the date range and shows the form again
     page.get_by_label("Source").select_option(label="DICOM Server PACS")
@@ -236,7 +241,7 @@ def test_job_with_same_pseudonyms_as_previous_job(page: Page, live_server: LiveS
     page.get_by_label("End date").fill("2024-01-01")
     page.get_by_text("Create Job").click()
     expect(page.get_by_text("End date must be on or after the start date.").first).to_be_visible()
-    expect(select).to_have_value(str(previous.pk))
+    expect(previous_job).to_have_value(str(previous.pk))
     expect(salt).to_be_hidden()
 
     page.get_by_label("End date").fill("2024-01-02")

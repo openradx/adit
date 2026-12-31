@@ -1,10 +1,11 @@
 import json
 import secrets
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from adit_radis_shared.accounts.models import User
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db import models
 from django.utils.timezone import localtime
 from pydantic import BaseModel, model_validator
 from pydantic import ValidationError as PydanticValidationError
@@ -90,13 +91,28 @@ FILTERS_JSON_EXAMPLE = json.dumps(
 )
 
 
-class PseudonymJobChoiceField(forms.ModelChoiceField):
+class PreviousJobChoiceField(forms.ModelChoiceField):
     def label_from_instance(self, obj: MassTransferJob) -> str:
         created = localtime(obj.created)
         return f"Job {obj.pk} ({obj.start_date} to {obj.end_date}, created {created:%Y-%m-%d})"
 
 
 class MassTransferJobForm(forms.ModelForm):
+    class Pseudonyms(models.TextChoices):
+        NEW = "new", "New pseudonyms for this job"
+        PREVIOUS_JOB = "previous_job", "Same pseudonyms as in one of your previous jobs"
+        SALT = "salt", "Pseudonyms from a specific salt"
+        RANDOM = "random", "Random pseudonym for each study"
+
+    pseudonyms = forms.ChoiceField(
+        label="Which pseudonyms should the patients get?",
+        choices=Pseudonyms.choices,
+        initial=Pseudonyms.NEW,
+        widget=forms.RadioSelect,
+    )
+    # Not a field of the model form, which would keep the random default of the model if the
+    # page does not submit it
+    pseudonym_salt = forms.CharField(label="Pseudonym salt", max_length=64, required=False)
     filters_json = forms.CharField(
         label="Filters (JSON)",
         initial=FILTERS_JSON_EXAMPLE,
@@ -132,7 +148,6 @@ class MassTransferJobForm(forms.ModelForm):
             "end_date",
             "partition_granularity",
             "pseudonymize",
-            "pseudonym_salt",
             "trial_protocol_id",
             "trial_protocol_name",
             "convert_to_nifti",
@@ -143,23 +158,11 @@ class MassTransferJobForm(forms.ModelForm):
             "end_date": "End date",
             "partition_granularity": "Partition granularity",
             "pseudonymize": "Pseudonymize",
-            "pseudonym_salt": "Pseudonym salt",
             "convert_to_nifti": "Convert to NIfTI",
             "send_finished_mail": "Send Email when job is finished",
         }
         help_texts = {
             "partition_granularity": "Daily or weekly partition windows.",
-            "pseudonym_salt": (
-                "To ensure that patients with the same patient ID receive "
-                "the same pseudonyms, just keep the pre-filled salt. "
-                "If you want to maintain the same pseudonym for the same "
-                "patient ID across different jobs, choose the previous job "
-                "above or paste its salt here. "
-                "However, if you wish to pseudonymize each study "
-                "independently without retaining the association between "
-                "patient IDs and pseudonyms, remove the salt "
-                "(leave the field blank)."
-            ),
             "convert_to_nifti": (
                 "When enabled, exported DICOM series are converted to NIfTI format using dcm2niix."
             ),
@@ -176,22 +179,13 @@ class MassTransferJobForm(forms.ModelForm):
 
         super().__init__(*args, **kwargs)
 
-        # Auto-populate salt with a fresh random value
-        if not self.initial.get("pseudonym_salt"):
-            self.initial["pseudonym_salt"] = secrets.token_hex()
-
-        self.fields["same_pseudonyms_as"] = PseudonymJobChoiceField(
+        self.fields["previous_job"] = PreviousJobChoiceField(
             queryset=MassTransferJob.objects.filter(owner=self.user, pseudonymize=True)
             .exclude(pseudonym_salt="")
             .order_by("-pk"),
             required=False,
-            label="Same pseudonyms as in",
-            empty_label="No previous job",
-            help_text=(
-                "Choose one of your previous jobs to give its patients the same pseudonyms "
-                "again. The data of both jobs can then be linked, so only do this within the "
-                "same project."
-            ),
+            label="Previous job",
+            empty_label="- Select an option -",
         )
         self.fields["source"] = DicomNodeChoiceField("source", self.user)
         self.fields["destination"] = DicomNodeChoiceField("destination", self.user)
@@ -228,19 +222,33 @@ class MassTransferJobForm(forms.ModelForm):
     def clean(self):
         cleaned = super().clean()
         assert cleaned is not None
+        self._set_pseudonym_salt(cleaned)
         start_date = cleaned.get("start_date")
         end_date = cleaned.get("end_date")
         if start_date and end_date and end_date < start_date:
             raise ValidationError("End date must be on or after the start date.")
-        same_pseudonyms_as = cleaned.get("same_pseudonyms_as")
-        if not cleaned.get("pseudonymize"):
-            cleaned["pseudonym_salt"] = ""
-        elif same_pseudonyms_as:
-            cleaned["pseudonym_salt"] = same_pseudonyms_as.pseudonym_salt
         destination = cleaned.get("destination")
         if destination and destination.node_type == DicomNode.NodeType.SERVER:
             cleaned["convert_to_nifti"] = False
         return cleaned
+
+    def _set_pseudonym_salt(self, cleaned: dict[str, Any]) -> None:
+        salt = ""
+        if cleaned.get("pseudonymize"):
+            match cleaned.get("pseudonyms"):
+                case self.Pseudonyms.NEW:
+                    salt = secrets.token_hex()
+                case self.Pseudonyms.PREVIOUS_JOB:
+                    previous_job = cleaned.get("previous_job")
+                    if previous_job:
+                        salt = previous_job.pseudonym_salt
+                    elif "previous_job" not in self.errors:
+                        self.add_error("previous_job", "Select the previous job.")
+                case self.Pseudonyms.SALT:
+                    salt = cleaned.get("pseudonym_salt", "")
+                    if not salt and "pseudonym_salt" not in self.errors:
+                        self.add_error("pseudonym_salt", "Enter the salt of the other job.")
+        self.instance.pseudonym_salt = salt
 
     def clean_filters_json(self):
         raw = self.cleaned_data["filters_json"].strip()

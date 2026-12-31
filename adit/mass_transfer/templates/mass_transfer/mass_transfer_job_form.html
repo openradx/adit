@@ -96,15 +96,6 @@
                         <c-form-field :field="form.partition_granularity"
                                       @change="onGranularityChange($event)" />
                     </div>
-                    <div class="col-md-6">
-                        <c-form-field :field="form.pseudonymize" x-model="pseudonymize" />
-                    </div>
-                </div>
-                <div x-show="pseudonymize">
-                    <c-form-field :field="form.same_pseudonyms_as" x-model="samePseudonymsAs" />
-                </div>
-                <div x-show="showSalt">
-                    <c-form-field :field="form.pseudonym_salt" />
                 </div>
                 <div class="row g-3">
                     <div class="col-md-6">
@@ -115,6 +106,59 @@
                                       @change="onSendFinishedMailChange($event)" />
                     </div>
                 </div>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Pseudonymization</div>
+            <div class="card-body">
+                <c-form-field :field="form.pseudonymize" x-model="pseudonymize" />
+                <fieldset x-show="pseudonymize">
+                    <legend class="fs-6">{{ form.pseudonyms.label }}</legend>
+                    {% for radio in form.pseudonyms %}
+                        <div class="form-check mb-3">
+                            <input type="radio"
+                                   name="{{ radio.data.name }}"
+                                   value="{{ radio.data.value }}"
+                                   id="{{ radio.id_for_label }}"
+                                   class="form-check-input"
+                                   aria-describedby="{{ radio.id_for_label }}_helptext"
+                                   x-model="pseudonyms"
+                                   {% if radio.data.selected %}checked{% endif %}>
+                            <label for="{{ radio.id_for_label }}"
+                                   class="form-check-label">{{ radio.choice_label }}</label>
+                            <div id="{{ radio.id_for_label }}_helptext" class="form-text mt-0">
+                                {% if radio.data.value == "new" %}
+                                    A patient has the same pseudonym in all studies of this job, but a different one in
+                                    other jobs.
+                                {% elif radio.data.value == "previous_job" %}
+                                    For more data of the same project. The data of both jobs can then be linked.
+                                {% elif radio.data.value == "salt" %}
+                                    For the salt of another job. You find it on the page of that job.
+                                {% elif radio.data.value == "random" %}
+                                    Studies of the same patient can't be recognized as belonging together.
+                                {% endif %}
+                            </div>
+                            {# A disabled control is not submitted, so it can't cause an error that nobody sees #}
+                            {% if radio.data.value == "previous_job" %}
+                                <div class="mt-2" x-show="showPreviousJob">
+                                    <c-form-field :field="form.previous_job"
+                                                  :show-label="False"
+                                                  aria-label="Previous job"
+                                                  ::disabled="!showPreviousJob" />
+                                </div>
+                            {% elif radio.data.value == "salt" %}
+                                <div class="mt-2" x-show="showSalt">
+                                    <c-form-field :field="form.pseudonym_salt"
+                                                  :show-label="False"
+                                                  aria-label="Pseudonym salt"
+                                                  placeholder="Pseudonym salt"
+                                                  ::disabled="!showSalt" />
+                                </div>
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+                    {% for error in form.pseudonyms.errors %}<div class="text-danger fw-bold">{{ error }}</div>{% endfor %}
+                </fieldset>
             </div>
         </div>
         <div class="card mb-3">
