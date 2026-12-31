@@ -264,6 +264,34 @@ async def test_download_contains_all_images_when_fetching_is_faster_than_zipping
 
 
 @pytest.mark.asyncio
+async def test_download_contains_all_images_when_fetching_ends_at_once(mocker: MockerFixture):
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, 11):
+            callback(_image(i))
+
+    def run_at_once(func, thread_sensitive):
+        async def call(**kwargs):
+            return func(**kwargs)
+
+        return call
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+    # The fetch is done before the task that waits for its end has started
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.sync_to_async", run_at_once)
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    await downloader.wait_until_ready()
+    content = b"".join([chunk async for chunk in stream])
+
+    names = ZipFile(BytesIO(content)).namelist()
+    assert len(names) == 10
+    assert not any("error.txt" in name for name in names)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("has_started", [True, False])
 async def test_aborted_download_keeps_no_images(mocker: MockerFixture, has_started: bool):
     aborted = threading.Event()
