@@ -4,6 +4,7 @@ import secrets
 import shutil
 import tempfile
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -357,12 +358,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                     "log": "Mass transfer requires at least one filter.",
                 }
 
-            pseudonymizer: Pseudonymizer | None = None
-            if job.pseudonymize and job.pseudonym_salt:
-                pseudonymizer = Pseudonymizer(seed=job.pseudonym_salt)
-            elif job.pseudonymize:
-                pseudonymizer = Pseudonymizer()
-
             operator = DicomOperator(source_node.dicomserver, persistent=True)
 
             # Discovery: query the source server for all matching series
@@ -371,7 +366,7 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
 
             # Create PENDING volumes so they appear in the UI immediately
             partition_path = output_base / self.mass_task.partition_key if output_base else None
-            volumes = self._create_pending_volumes(discovered, job, pseudonymizer, partition_path)
+            volumes = self._create_pending_volumes(discovered, job, partition_path)
             grouped_volumes = self._group_volumes(volumes)
 
             # Transfer: fetch series grouped by study
@@ -379,7 +374,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 operator,
                 grouped_volumes,
                 job,
-                pseudonymizer,
                 output_base,
                 dest_operator,
             )
@@ -391,7 +385,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         self,
         discovered: list[DiscoveredSeries],
         job: MassTransferJob,
-        pseudonymizer: Pseudonymizer | None,
         partition_path: Path | None = None,
     ) -> list[MassTransferVolume]:
         """Bulk-create PENDING volumes for all discovered series.
@@ -411,13 +404,13 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
             pid = series.patient_id
             study_uid = series.study_instance_uid
 
-            if pseudonymizer and job.pseudonym_salt:
+            if job.pseudonymize and job.pseudonym_salt:
                 if pid not in deterministic_ids:
                     deterministic_ids[pid] = compute_pseudonym(
                         job.pseudonym_salt, pid, length=_DETERMINISTIC_PSEUDONYM_LENGTH
                     )
                 pseudonym = deterministic_ids[pid]
-            elif pseudonymizer:
+            elif job.pseudonymize:
                 if study_uid not in random_pseudonyms:
                     random_seed = secrets.token_hex(16)
                     random_pseudonyms[study_uid] = compute_pseudonym(
@@ -499,7 +492,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         operator: DicomOperator,
         grouped_volumes: dict[str, dict[str, list[MassTransferVolume]]],
         job: MassTransferJob,
-        pseudonymizer: Pseudonymizer | None,
         output_base: Path | None,
         dest_operator: DicomOperator | None = None,
     ) -> dict:
@@ -513,10 +505,19 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         total_volumes = 0
         study_count = 0
         failed_reasons: dict[str, int] = {}
+        # With one seed for all studies, equal replaced values, such as the shifted birth date,
+        # would show which studies belong to the same patient. The seeds are kept by study, as its
+        # series may have different patient IDs.
+        random_seeds: defaultdict[str, str] = defaultdict(secrets.token_hex)
 
         for patient_id, studies in grouped_volumes.items():
             for study_uid, volumes_list in studies.items():
                 study_count += 1
+
+                pseudonymizer: Pseudonymizer | None = None
+                if job.pseudonymize:
+                    seed = job.pseudonym_salt or random_seeds[study_uid]
+                    pseudonymizer = Pseudonymizer(seed=seed)
 
                 if study_count > 1:
                     # Pacing delay between consecutive studies. Each study opens a

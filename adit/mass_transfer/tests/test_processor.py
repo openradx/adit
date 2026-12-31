@@ -2194,9 +2194,7 @@ def test_extract_dicom_metadata_pseudonymized_has_no_real_data(tmp_path: Path):
 
 @pytest.mark.django_db
 def test_create_pending_volumes_deterministic_pseudonym():
-    """Seeded pseudonymizer with salt: volumes get deterministic pseudonyms."""
-    from adit.core.utils.pseudonymizer import Pseudonymizer
-
+    """With a salt, volumes get deterministic pseudonyms."""
     user = UserFactory.create()
     source = DicomServerFactory.create()
     destination = DicomFolderFactory.create()
@@ -2225,7 +2223,6 @@ def test_create_pending_volumes_deterministic_pseudonym():
     from adit.core.utils.pseudonymizer import compute_pseudonym
     from adit.mass_transfer.processors import _DETERMINISTIC_PSEUDONYM_LENGTH
 
-    ps = Pseudonymizer(seed="test-seed-123")
     expected_pat1 = compute_pseudonym(
         "test-seed-123", "PAT1", length=_DETERMINISTIC_PSEUDONYM_LENGTH
     )
@@ -2239,7 +2236,7 @@ def test_create_pending_volumes_deterministic_pseudonym():
     ]
 
     processor = MassTransferTaskProcessor(task)
-    volumes = processor._create_pending_volumes(series, job, ps)
+    volumes = processor._create_pending_volumes(series, job)
 
     assert len(volumes) == 2
     assert volumes[0].pseudonym == expected_pat1
@@ -2253,7 +2250,7 @@ def test_create_pending_volumes_deterministic_pseudonym():
 
 
 def test_create_pending_volumes_no_anonymization(mocker: MockerFixture):
-    """Without pseudonymizer, volumes have empty pseudonym."""
+    """Without pseudonymization, volumes have an empty pseudonym."""
     processor = _make_processor(mocker)
     mocker.patch.object(
         MassTransferTaskProcessor,
@@ -2267,18 +2264,17 @@ def test_create_pending_volumes_no_anonymization(mocker: MockerFixture):
     ]
 
     mock_job = mocker.MagicMock()
+    mock_job.pseudonymize = False
     mock_job.pseudonym_salt = ""
 
-    volumes = processor._create_pending_volumes(series, mock_job, None)
+    volumes = processor._create_pending_volumes(series, mock_job)
 
     assert volumes[0].pseudonym == ""
     assert volumes[1].pseudonym == ""
 
 
 def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
-    """With pseudonymizer but no salt, volumes get per-study random pseudonyms."""
-    from adit.core.utils.pseudonymizer import Pseudonymizer
-
+    """Without a salt, volumes get per-study random pseudonyms."""
     processor = _make_processor(mocker)
     mocker.patch.object(
         MassTransferTaskProcessor,
@@ -2286,9 +2282,8 @@ def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
         side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
 
-    ps = Pseudonymizer()
-
     mock_job = mocker.MagicMock()
+    mock_job.pseudonymize = True
     mock_job.pseudonym_salt = ""
 
     series = [
@@ -2297,7 +2292,7 @@ def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
         _make_discovered(patient_id="PAT1", study_uid="study-B", series_uid="s-3"),
     ]
 
-    volumes = processor._create_pending_volumes(series, mock_job, ps)
+    volumes = processor._create_pending_volumes(series, mock_job)
 
     # Same study → same pseudonym
     assert volumes[0].pseudonym == volumes[1].pseudonym
@@ -2648,6 +2643,119 @@ def test_process_names_folder_after_pseudonymized_series_uid(
     [file_path] = (tmp_path / "output").rglob("*.dcm")
     assert original_uid not in str(file_path)
     assert file_path.parent.name == f"Axial_{read_dataset(file_path).SeriesInstanceUID}"
+
+
+def _export_studies(
+    mocker: MockerFixture,
+    processor: MassTransferTaskProcessor,
+    output_path: Path,
+    series: list[DiscoveredSeries],
+) -> dict[str, Dataset]:
+    """Run process() on sample images of a patient whose other data is always the same.
+
+    Returns the exported dataset of each series, by the original SeriesInstanceUID.
+    """
+    sample_file = next((Path(settings.BASE_PATH) / "samples" / "dicoms").rglob("*.dcm"))
+    mocker.patch.object(processor, "_discover_series", return_value=series)
+
+    def fetch_series(*, study_uid, series_uid, callback, **kwargs):
+        ds = read_dataset(sample_file)
+        ds.StudyInstanceUID = study_uid
+        ds.SeriesInstanceUID = series_uid
+        ds.SOPInstanceUID = f"{series_uid}.1"
+        # Pseudonymization keeps the description
+        ds.SeriesDescription = series_uid
+        ds.FrameOfReferenceUID = "1.2.3.4"
+        ds.PatientBirthDate = "19700315"
+        ds.OtherPatientIDs = "OTHER-ID"
+        ds.ReferringPhysicianName = "Doe^Jane"
+        callback(ds)
+
+    operator_class = mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    operator_class.return_value.fetch_series.side_effect = fetch_series
+    mocker.patch("adit.mass_transfer.processors._DELAY_BETWEEN_STUDIES", 0)
+    processor.mass_task.job.trial_protocol_id = ""
+    processor.mass_task.job.trial_protocol_name = ""
+
+    assert processor.process()["status"] == MassTransferTask.Status.SUCCESS
+
+    datasets = [read_dataset(path) for path in output_path.rglob("*.dcm")]
+    return {ds.SeriesDescription: ds for ds in datasets}
+
+
+_REPLACED_PATIENT_DATA = [
+    "PatientID",
+    "PatientName",
+    "PatientBirthDate",
+    "OtherPatientIDs",
+    "ReferringPhysicianName",
+    "FrameOfReferenceUID",
+]
+
+
+def test_process_random_mode_shares_no_replaced_data_between_studies(
+    mocker: MockerFixture, tmp_path: Path
+):
+    # Fixed seeds, as random ones could give both studies the same date offset
+    mocker.patch(
+        "adit.mass_transfer.processors.secrets.token_hex",
+        side_effect=[f"seed-{i}" for i in range(4)],
+    )
+    processor = _make_process_env(mocker, tmp_path, pseudonym_salt="")
+
+    exported = _export_studies(
+        mocker,
+        processor,
+        tmp_path / "output",
+        [
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.1"),
+            _make_discovered(patient_id="PAT1", study_uid="1.2.2", series_uid="1.2.2.1"),
+        ],
+    )
+
+    for keyword in _REPLACED_PATIENT_DATA:
+        assert exported["1.2.1.1"][keyword].value != exported["1.2.2.1"][keyword].value, keyword
+
+
+def test_process_random_mode_keeps_series_of_a_study_together(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path, pseudonym_salt="")
+
+    exported = _export_studies(
+        mocker,
+        processor,
+        tmp_path / "output",
+        [
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.1"),
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.2"),
+            # The PACS has another patient ID for this series
+            _make_discovered(patient_id="PAT2", study_uid="1.2.1", series_uid="1.2.1.3"),
+        ],
+    )
+
+    assert len(exported) == 3
+    for keyword in ["StudyInstanceUID", *_REPLACED_PATIENT_DATA]:
+        assert len({str(ds[keyword].value) for ds in exported.values()}) == 1, keyword
+
+
+def test_process_linking_mode_shares_replaced_data_between_studies(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path)
+
+    exported = _export_studies(
+        mocker,
+        processor,
+        tmp_path / "output",
+        [
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.1"),
+            _make_discovered(patient_id="PAT1", study_uid="1.2.2", series_uid="1.2.2.1"),
+        ],
+    )
+
+    for keyword in _REPLACED_PATIENT_DATA:
+        assert exported["1.2.1.1"][keyword].value == exported["1.2.2.1"][keyword].value, keyword
 
 
 def test_process_names_nifti_folder_after_pseudonymized_series_uid(
