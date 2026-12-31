@@ -600,6 +600,10 @@ if not ANONYMIZATION_SEED:
 # task and request.
 # Cave, changing the salt breaks the link to everything pseudonymized with the old one!
 PSEUDONYMIZATION_SALT = env.str("PSEUDONYMIZATION_SALT", default="")
+# The pseudonym is part of the data, so a recipient can find a short salt by trying, and with
+# it the original IDs and dates.
+if 0 < len(PSEUDONYMIZATION_SALT) < 32:
+    raise ImproperlyConfigured("PSEUDONYMIZATION_SALT must be empty or have at least 32 characters")
 
 # DICOM tags to extract from the first instance in a series and merge into the
 # dcm2niix JSON sidecar during NIfTI conversion.
