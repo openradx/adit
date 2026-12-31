@@ -16,6 +16,7 @@ from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
 from openpyxl import Workbook, load_workbook
+from pytest_django.asserts import assertContains
 from pytest_mock import MockerFixture
 
 from adit.core.factories import DicomFolderFactory, DicomServerFactory
@@ -417,6 +418,22 @@ def test_detail_view_anonymous_redirected_to_login(client: Client, settings_no_t
 
 
 # --- Task detail owner scoping ----------------------------------------------
+
+
+@pytest.mark.django_db
+def test_task_detail_shows_all_volumes_with_an_invalid_filter(client: Client, settings_no_toolbar):
+    owner = UserFactory.create(is_active=True)
+    job = MassTransferJobFactory.create(owner=owner)
+    task = MassTransferTaskFactory.create(job=job)
+    _make_volume(job, task=task)
+    client.force_login(owner)
+
+    response = client.get(
+        reverse("mass_transfer_task_detail", args=[task.pk]), {"status": "invalid"}
+    )
+
+    assert len(response.context["table"].rows) == 1
+    assertContains(response, "Invalid filter, reset to default.")
 
 
 @pytest.mark.django_db

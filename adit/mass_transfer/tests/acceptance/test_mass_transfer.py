@@ -59,7 +59,7 @@ def _fill_mass_transfer_form(
         filters_json,
     )
 
-    page.locator('input:has-text("Create Job")').click()
+    page.get_by_role("button", name="Create Job").click()
 
 
 def _run_mass_transfer_workers():

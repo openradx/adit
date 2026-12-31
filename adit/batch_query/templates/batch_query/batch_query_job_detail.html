@@ -1,5 +1,4 @@
 {% extends "batch_query/batch_query_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load render_table from django_tables2 %}
 {% load bootstrap_icon from common_extras %}
 {% load dicom_job_status_css_class from core_extras %}
@@ -49,16 +48,13 @@
             {{ job.message|default:"—" }}
         </c-detail-row>
     </dl>
-    <c-table-heading title="Study Queries">
+    <c-table-heading title="Study Queries" :filter-field="filter.form.status">
         <c-slot name="left">
             <a href="{% url 'batch_query_result_list' job.id %}"
                class="btn btn-sm btn-primary">
                 {% bootstrap_icon "eye" %}
                 View Results
             </a>
-        </c-slot>
-        <c-slot name="right">
-            {% crispy filter.form %}
         </c-slot>
     </c-table-heading>
     {% render_table table %}

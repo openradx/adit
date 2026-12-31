@@ -1,5 +1,4 @@
 {% extends "selective_transfer/selective_transfer_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     New Selective Transfer Job
@@ -31,7 +30,8 @@
           method="post"
           action=""
           novalidate>
-        {% crispy form %}
+        {% csrf_token %}
+        {% include "selective_transfer/_query_form.html" %}
         <input type="submit" name="action" value="query" class="d-none" />
         <input type="submit" name="action" value="reset" class="d-none" />
         <div id="response">

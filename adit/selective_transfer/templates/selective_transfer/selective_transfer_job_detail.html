@@ -1,5 +1,4 @@
 {% extends "selective_transfer/selective_transfer_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load render_table from django_tables2 %}
 {% load bootstrap_icon from common_extras %}
 {% load dicom_job_status_css_class from core_extras %}
@@ -50,11 +49,7 @@
             {{ job.message|default:"—" }}
         </c-detail-row>
     </dl>
-    <c-table-heading title="Transfer Tasks">
-        <c-slot name="right">
-            {% crispy filter.form %}
-        </c-slot>
-    </c-table-heading>
+    <c-table-heading title="Transfer Tasks" :filter-field="filter.form.status" />
     {% render_table table %}
     <c-job-actions prefix="selective_transfer" :job="job" />
 {% endblock content %}

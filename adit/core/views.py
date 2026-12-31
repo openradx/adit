@@ -67,6 +67,7 @@ class DicomJobListView(LoginRequiredMixin, SingleTableMixin, PageSizeSelectMixin
     model: type[DicomJob]
     table_class: type[Table]
     filterset_class: type[FilterSet]
+    strict = False
     template_name: str
     request: AuthenticatedHttpRequest
 
@@ -130,6 +131,7 @@ class DicomJobDetailView(
 ):
     table_class: type[Table]
     filterset_class: type[FilterSet]
+    strict = False
     model: type[DicomJob]
     context_object_name: str
     template_name: str

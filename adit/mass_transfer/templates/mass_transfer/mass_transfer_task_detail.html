@@ -1,7 +1,6 @@
 {% extends "mass_transfer/mass_transfer_layout.html" %}
 {% load dicom_task_status_css_class from core_extras %}
 {% load render_table from django_tables2 %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     Mass Transfer Task
@@ -39,11 +38,7 @@
             <pre class="mb-0">{{ task.log|default:"" }}</pre>
         </c-detail-row>
     </dl>
-    <c-table-heading title="Volumes">
-        <c-slot name="right">
-            {% crispy filter.form %}
-        </c-slot>
-    </c-table-heading>
+    <c-table-heading title="Volumes" :filter-field="filter.form.status" />
     {% render_table table %}
     <c-task-actions prefix="mass_transfer" :task="task" />
 {% endblock content %}

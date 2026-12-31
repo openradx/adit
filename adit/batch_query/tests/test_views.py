@@ -14,7 +14,7 @@ from adit.core.models import DicomJob, DicomTask
 from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.testing_helpers import create_excel_file
 
-from ..factories import BatchQueryJobFactory, BatchQueryTaskFactory
+from ..factories import BatchQueryJobFactory, BatchQueryResultFactory, BatchQueryTaskFactory
 from ..models import BatchQueryJob
 from ..utils.testing_helpers import create_batch_query_group
 
@@ -113,6 +113,29 @@ def test_batch_query_job_detail_view(client):
 
     response = client.get(f"/batch-query/jobs/{job.pk}/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "path,params",
+    [
+        ("/batch-query/jobs/", {"status": "XX"}),
+        ("/batch-query/jobs/{pk}/", {"status": "XX"}),
+        ("/batch-query/jobs/{pk}/results/", {"task_id": "abc"}),
+    ],
+)
+def test_batch_query_lists_show_everything_with_an_invalid_filter(
+    client: Client, path: str, params: dict[str, str]
+):
+    user = UserFactory.create(is_active=True)
+    job = BatchQueryJobFactory.create(owner=user)
+    BatchQueryResultFactory.create(job=job, query=BatchQueryTaskFactory.create(job=job))
+    client.force_login(user)
+
+    response = client.get(path.format(pk=job.pk), params)
+
+    assert len(response.context["table"].rows) == 1
+    assertContains(response, "Invalid filter, reset to default.")
 
 
 @pytest.mark.django_db

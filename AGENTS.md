@@ -232,7 +232,7 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 For each piece of markup, the first line that fits decides:
 
 1. **Page skeleton**: `{% extends %}` and `{% block %}`
-2. **Rendered from Python** (HTMX or WebSocket response, crispy layout, mail): a template named
+2. **Rendered from Python** (HTMX or WebSocket response, mail): a template named
    `_name.html`, which pages show with `{% include %}`. It may use components, but is never a
    component itself: rendered directly, the defaults in `<c-vars>` replace the values from the context
 3. **Takes parameters or is used more than once**: a [Cotton](https://django-cotton.com) component,
@@ -241,11 +241,19 @@ For each piece of markup, the first line that fits decides:
 
 Template tags return values, not markup. The exception is `bootstrap_icon`.
 
+Lay out a form in its template, with `<c-form-fields :form="form" />` for all fields below each other or
+`<c-form-errors>` and one `<c-form-field>` per field for anything else. CSS classes, placeholders, and
+Alpine and HTMX attributes belong there, too, not into the Python form. A form with a file field needs
+`enctype="multipart/form-data"`. To filter a table by one field, use
+`<c-table-heading title="Tasks" :filter-field="filter.form.status" />` and set `strict = False` in the
+view, as an invalid filter then falls back to the default with a notice above the table.
+
 Before writing markup, look for a component:
 
 - **adit-radis-shared** (`common/templates/cotton/`): `page-heading`, `table-heading`, `pagination`,
   `detail-row`, `action-button` (POST button with an optional confirmation), `dialog`, `help-button`,
-  `job-table`, `job-actions`, `task-actions`. What RADIS needs, too, belongs there
+  `job-table`, `job-actions`, `task-actions`, `form-field`, `form-fields`, `form-control`,
+  `form-errors`, `filter-form`. What RADIS needs, too, belongs there
 - **ADIT** (`templates/cotton/` of an app): `message-modal`, `transfer-task-details`,
   `dicom-server-infos`, `dicom-patient-infos`, `dicom-study-infos`, `dicom-studies-table`,
   `dicom-series-table`
