@@ -135,8 +135,8 @@
                                 {% elif radio.data.value == "salt" %}
                                     For the salt of another job. You find it on the page of that job.
                                 {% elif radio.data.value == "random" %}
-                                    Each study is pseudonymized on its own. The replaced data, such as the pseudonym or the
-                                    birth date, doesn't show which studies belong to the same patient.
+                                    Each study is pseudonymized on its own, even for the same patient. The remaining data can
+                                    still give hints that studies belong together.
                                 {% endif %}
                             </div>
                             {# A disabled control is not submitted, so it can't cause an error that nobody sees #}
