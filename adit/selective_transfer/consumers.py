@@ -23,7 +23,7 @@ from django.utils.translation import (
 )
 from requests.exceptions import HTTPError
 
-from adit.core.errors import DicomError
+from adit.core.errors import DicomError, OperationAbortedError
 from adit.core.models import DicomNode
 from adit.core.utils.dicom_dataset import QueryDataset, ResultDataset
 from adit.core.utils.dicom_operator import DicomOperator
@@ -273,7 +273,7 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
                 if message_id == self.current_message_id:
                     self.send_query_response(form, received_studies, False)
 
-        except ConnectionError:
+        except (ConnectionError, OperationAbortedError):
             # Ignore connection aborts (most probably from ourself)
             # Maybe we should check here if we really aborted the connection
             pass

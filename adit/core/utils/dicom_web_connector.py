@@ -1,6 +1,7 @@
 import inspect
 import logging
-from collections.abc import Callable, Iterator
+import threading
+from collections.abc import Callable, Generator
 from functools import wraps
 from http import HTTPStatus
 from os import PathLike
@@ -13,7 +14,12 @@ from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
 from requests import HTTPError
 
-from ..errors import DicomError, RetriableDicomError, is_retriable_http_status
+from ..errors import (
+    DicomError,
+    OperationAbortedError,
+    RetriableDicomError,
+    is_retriable_http_status,
+)
 from ..models import DicomServer
 from ..types import DicomLogEntry
 from ..utils.dicom_dataset import QueryDataset, ResultDataset
@@ -44,6 +50,8 @@ def connect_to_server(timeout: float | tuple[float, float] = DEFAULT_TIMEOUT):
 
     def decorator(func):
         def setup_dicomweb_client(self: "DicomWebConnector") -> None:
+            self._raise_if_aborted()
+
             logger.debug("Setting up DICOMweb client with url %s", self.server.dicomweb_root_url)
 
             if not self.server.dicomweb_root_url:
@@ -67,6 +75,9 @@ def connect_to_server(timeout: float | tuple[float, float] = DEFAULT_TIMEOUT):
                 headers=headers,
                 timeout=timeout,
             )
+
+            # An abort can't close a session that is only created meanwhile
+            self._raise_if_aborted()
 
         @wraps(func)
         def gen_wrapper(self: "DicomWebConnector", *args, **kwargs):
@@ -97,13 +108,22 @@ class DicomWebConnector:
 
         # TODO: log warnings
         self.logs: list[DicomLogEntry] = []
+        self.aborted = threading.Event()
 
     def abort(self) -> None:
+        """Abort all running DICOMweb operations, also from another thread.
+
+        They are not retried, and further ones raise an OperationAbortedError. Closing the
+        session doesn't end a response that is already streamed, so its consumer must stop
+        reading it.
         """
-        Abort all running DICOMweb operations.
-        """
+        self.aborted.set()
         if self.dicomweb_client and self.dicomweb_client._session:
             self.dicomweb_client._session.close()
+
+    def _raise_if_aborted(self) -> None:
+        if self.aborted.is_set():
+            raise OperationAbortedError(f"The operation on {self.server.ae_title} was aborted.")
 
     @retry_dicomweb_search
     @connect_to_server()
@@ -152,7 +172,7 @@ class DicomWebConnector:
 
     @retry_dicomweb_retrieve
     @connect_to_server()
-    def send_wado_rs(self, query: QueryDataset) -> Iterator[Dataset]:
+    def send_wado_rs(self, query: QueryDataset) -> Generator[Dataset]:
         logger.debug("Sending WADO-RS with query: %s", query)
 
         query_dict = query.dictify()

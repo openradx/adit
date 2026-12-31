@@ -147,7 +147,7 @@ The DicomOperator provides several key methods that are reused across all ADIT a
 
 **Lifecycle and Diagnostics**:
 
-- `abort()` - Abort the running operation (used when a query or task is canceled)
+- `abort()` - Abort the running operation from another thread, e.g. when a query is canceled or the client of a download or a WADO-RS request disconnects. The operation raises an `OperationAbortedError` instead of being retried, and the operator can't be used anymore
 - `close()` - Release the connection of a persistent operator
 - `get_logs()` - Collect the log entries (e.g. warnings) produced during the operations
 

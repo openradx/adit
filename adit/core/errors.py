@@ -36,6 +36,15 @@ class AssociationLostError(RetriableDicomError):
     pass
 
 
+class OperationAbortedError(DicomError):
+    """The operation was aborted on our side, as nobody needs its result anymore.
+
+    Not retriable, so that it also ends the retries of the operation.
+    """
+
+    pass
+
+
 class IncompleteFetchError(RetriableDicomError):
     """Images of a C-MOVE download are still missing after all re-fetch rounds.
 

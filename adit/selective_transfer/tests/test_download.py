@@ -281,6 +281,7 @@ async def test_aborted_download_keeps_no_images(mocker: MockerFixture, has_start
     mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
     operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
     operator_cls.return_value.fetch_study.side_effect = fetch_study
+    operator_cls.return_value.abort.side_effect = aborted.set
 
     downloader = DicomDownloader(server_id="1")
     stream = _start_download(downloader, mocker)
@@ -292,6 +293,7 @@ async def test_aborted_download_keeps_no_images(mocker: MockerFixture, has_start
         else:
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(downloader.wait_until_ready(), 0.1)
+        assert await asyncio.to_thread(aborted.wait, 5), "The fetch was not aborted."
     finally:
         aborted.set()
 
@@ -323,3 +325,38 @@ async def test_aborted_download_keeps_end_marker_when_all_images_were_fetched(
     await stream.aclose()
 
     assert downloader.queue.get_nowait() is None
+
+
+@pytest.mark.asyncio
+async def test_download_aborted_before_the_fetch_starts_fetches_nothing(mocker: MockerFixture):
+    aborted = threading.Event()
+    ended = threading.Event()
+
+    server_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+
+    def get_server(**kwargs):
+        aborted.wait(10)
+        return mocker.MagicMock()
+
+    server_cls.objects.accessible_by_user.return_value.get.side_effect = get_server
+    downloader = DicomDownloader(server_id="1")
+    fetch_put_study = downloader._fetch_put_study
+
+    def fetch(*args, **kwargs):
+        try:
+            fetch_put_study(*args, **kwargs)
+        finally:
+            ended.set()
+
+    mocker.patch.object(downloader, "_fetch_put_study", side_effect=fetch)
+    _start_download(downloader, mocker)
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(downloader.wait_until_ready(), 0.1)
+    finally:
+        aborted.set()
+
+    assert await asyncio.to_thread(ended.wait, 5)
+    operator_cls.assert_called_once()
+    operator_cls.return_value.fetch_study.assert_not_called()
