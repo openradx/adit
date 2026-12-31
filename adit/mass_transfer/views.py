@@ -187,6 +187,7 @@ class MassTransferTaskDetailView(
     template_name = "mass_transfer/mass_transfer_task_detail.html"
     table_class = MassTransferVolumeTable
     filterset_class = MassTransferVolumeFilter
+    strict = False
     table_pagination = {"per_page": 25}
 
     def get_filter_queryset(self) -> QuerySet[MassTransferVolume]:

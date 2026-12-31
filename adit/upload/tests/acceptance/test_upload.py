@@ -160,7 +160,7 @@ def test_upload_without_pseudonym(live_server: LiveServer, page: Page):
     expect(page.locator("button#clearButton")).to_be_visible()
 
     page.locator("button#uploadButton").click()
-    error_message = page.locator("#div_id_pseudonym")
+    error_message = page.locator("#id_pseudonym_error")
 
     expect(error_message).to_contain_text("This field is required.")
 
@@ -186,7 +186,7 @@ def test_upload_without_destination(live_server: LiveServer, page: Page):
     expect(page.locator("button#clearButton")).to_be_visible()
 
     page.locator("button#uploadButton").click()
-    error_message = page.locator("#div_id_destination")
+    error_message = page.locator("#id_destination_error")
 
     expect(error_message).to_contain_text("This field is required.")
 

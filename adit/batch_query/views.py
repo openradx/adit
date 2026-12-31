@@ -168,6 +168,7 @@ class BatchQueryResultListView(
 ):
     table_class = BatchQueryResultTable
     filterset_class = BatchQueryResultFilter
+    strict = False
     model = BatchQueryJob
     context_object_name = "job"
     template_name = "batch_query/batch_query_result_list.html"

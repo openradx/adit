@@ -74,8 +74,6 @@ INSTALLED_APPS = [
     "loginas",
     "django_cotton.apps.SimpleAppConfig",
     "codemirror",
-    "crispy_forms",
-    "crispy_bootstrap5",
     "django_htmx",
     "django_tables2",
     "rest_framework",
@@ -309,10 +307,6 @@ STATIC_URL = "/static/"
 
 # Additional (project wide) static files
 STATICFILES_DIRS = (BASE_PATH / "adit" / "static",)
-
-# For crispy forms
-CRISPY_ALLOWED_TEMPLATE_PACKS = "bootstrap5"
-CRISPY_TEMPLATE_PACK = "bootstrap5"
 
 # django-templates2
 DJANGO_TABLES2_TEMPLATE = "common/_django_tables2.html"

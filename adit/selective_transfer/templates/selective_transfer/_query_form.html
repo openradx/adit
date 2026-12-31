@@ -1,0 +1,80 @@
+{# Swapped by the alpine-morph extension of HTMX to keep the focus on the input #}
+<div id="query_form" hx-swap-oob="morph">
+    <c-form-errors :form="form" />
+    <div class="row">
+        <div class="col-md">
+            <c-form-field :field="form.source" @change="onSourceChange($event)" />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.destination"
+                          x-init="initDestination($el)"
+                          @change="onDestinationChange($event)" />
+        </div>
+    </div>
+    {% if form.urgent %}
+        <div class="row ps-1">
+            <div class="col-md">
+                <c-form-field :field="form.urgent" @change="onUrgentChange($event)" />
+            </div>
+        </div>
+    {% endif %}
+    <div class="row px-1 mb-3">
+        <div class="col-md card">
+            <div class="card-body p-2">
+                <div class="card-title mb-0">
+                    <button type="button"
+                            class="btn btn-link px-0"
+                            data-bs-toggle="collapse"
+                            data-bs-target="#advanced_options"
+                            aria-expanded="{{ form.advanced_options_collapsed|yesno:'false,true' }}"
+                            aria-controls="advanced_options">Advanced options</button>
+                </div>
+                <div id="advanced_options"
+                     class="pt-1 collapse{% if not form.advanced_options_collapsed %} show{% endif %}">
+                    <div class="row">
+                        <div class="col-md">
+                            <c-form-field :field="form.trial_protocol_id" @keydown.enter.prevent />
+                        </div>
+                        <div class="col-md">
+                            <c-form-field :field="form.trial_protocol_name" @keydown.enter.prevent />
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="col-md">
+                            <c-form-field :field="form.pseudonym" @keydown.enter.prevent />
+                        </div>
+                        <div class="col-md">
+                            <c-form-field :field="form.archive_password"
+                                          ::disabled="!isDestinationFolder"
+                                          @keydown.enter.prevent />
+                        </div>
+                    </div>
+                    <c-form-field :field="form.send_finished_mail"
+                                  @change="onSendFinishedMailChange($event)"
+                                  @keydown.enter.prevent />
+                    <c-form-field :field="form.convert_to_nifti" @keydown.enter.prevent />
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="row">
+        <div class="col-md">
+            <c-form-field :field="form.patient_id" />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.patient_name" />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.patient_birth_date" />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.study_date" />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.modality" />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.accession_number" />
+        </div>
+    </div>
+</div>

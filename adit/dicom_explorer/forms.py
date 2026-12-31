@@ -1,7 +1,5 @@
 from typing import cast
 
-from crispy_forms.helper import FormHelper
-from crispy_forms.layout import Submit
 from django import forms
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
@@ -41,14 +39,6 @@ class DicomExplorerQueryForm(forms.Form):
         super().__init__(*args, **kwargs)
 
         self.fields["server"] = DicomNodeChoiceField("source", self.user)
-
-        self.helper = FormHelper(self)
-        self.helper.form_id = "dicom_explorer"
-        self.helper.form_method = "GET"
-        self.helper.form_class = "form-horizontal"
-        self.helper.label_class = "col-md-2"
-        self.helper.field_class = "col-md-10"
-        self.helper.add_input(Submit("query", "Query"))
 
     def clean_server(self):
         source = cast(DicomNode, self.cleaned_data["server"])

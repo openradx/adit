@@ -12,7 +12,6 @@ dependencies = [
     "aiofiles>=24.1.0",
     "asyncinotify>=4.2.0",
     "channels>=4.2.0",
-    "crispy-bootstrap5>=2024.10",
     "cryptography>=44.0.1",
     "daphne>=4.1.2",
     "dcm2niix>=1.0.20250506",
@@ -21,7 +20,6 @@ dependencies = [
     "Django>=6.1",
     "django-codemirror>=1.0.1",
     "django-cotton>=1.6.0",
-    "django-crispy-forms>=2.3",
     "django-dbbackup>=5.3.0",
     "django-extensions>=3.2.3",
     "django-filter>=25.1",
@@ -104,7 +102,7 @@ constraint-dependencies = ["autobahn<25.11.1"]
 
 [tool.uv.sources]
 adit-client = { path = "./adit-client", editable = true }
-adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.32.1" }
+adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.33.0" }
 
 [tool.pyright]
 ignore = ["**/migrations", "**/*.ipynb"]

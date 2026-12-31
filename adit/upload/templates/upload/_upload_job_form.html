@@ -1,2 +1,22 @@
-{% load crispy from crispy_forms_tags %}
-{% crispy form %}
+<form id="myForm"
+      method="post"
+      enctype="multipart/form-data"
+      novalidate
+      x-init="initUploadForm($el)"
+      hx-ext="alpine-morph"
+      hx-post=""
+      hx-trigger="submit"
+      hx-swap-oob="true">
+    {% csrf_token %}
+    <c-form-errors :form="form" />
+    <div class="row">
+        <div class="col-md">
+            <c-form-field :field="form.pseudonym" @keydown.enter.prevent />
+        </div>
+        <div class="col-md">
+            <c-form-field :field="form.destination"
+                          x-init="initDestination($el)"
+                          @change="onDestinationChange($event)" />
+        </div>
+    </div>
+</form>
