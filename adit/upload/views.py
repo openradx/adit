@@ -5,7 +5,6 @@ from typing import Any
 
 from adit_radis_shared.common.types import AuthenticatedHttpRequest
 from asgiref.sync import sync_to_async
-from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import (
     LoginRequiredMixin,
@@ -24,6 +23,7 @@ from adit.core.utils.dicom_utils import read_dataset
 from adit.core.views import BaseUpdatePreferencesView
 
 from .forms import UploadForm
+from .utils.anonymizer_seed import derive_anonymizer_seed
 
 UPLOAD_SOURCE = "upload_source"
 UPLOAD_DESTINATION = "upload_destination"
@@ -47,11 +47,6 @@ class UploadCreateView(
     form_class = UploadForm
     permission_required = "upload.can_upload_data"
     request: AuthenticatedHttpRequest
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["anon_seed"] = settings.ANONYMIZATION_SEED
-        return context
 
     def get_form_kwargs(self) -> dict[str, Any]:
         kwargs = super().get_form_kwargs()
@@ -84,9 +79,14 @@ class UploadCreateView(
             action="transfer",
         )
         if form.is_valid():
+            pseudonym = form.cleaned_data["pseudonym"]
             return trigger_client_event(
                 render(request, "upload/_upload_job_form.html", {"form": form}),
                 "chooseFolder",
+                {
+                    "pseudonym": pseudonym,
+                    "seed": derive_anonymizer_seed(request.user, pseudonym),
+                },
             )
 
         else:
