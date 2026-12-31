@@ -221,7 +221,9 @@ class DicomDownloader:
         finally:
             # Releases barrier (wait_until_ready) early if fetch_put_task fails early
             self._producer_checked_event.set()
-            await self.queue.put(None)
+            # The images are put by callbacks of the event loop, which may still be pending if the
+            # fetch ended at once. Put directly, the sentinel would overtake them.
+            asyncio.get_running_loop().call_soon(self.queue.put_nowait, None)
 
     async def zip_study(
         self,
