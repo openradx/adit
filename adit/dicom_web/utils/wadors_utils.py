@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
 from pathlib import Path
@@ -114,6 +115,9 @@ async def wado_retrieve(
             # When the sentinel was received, the fetch function has already
             # completed and its exception must be propagated, not cancelled.
             if not sentinel_received and not fetch_task.done():
+                # Cancelling the task doesn't stop its thread. The abort blocks for a moment, so
+                # it needs a thread, too, but not one of the pool, which other fetches may fill.
+                threading.Thread(target=operator.abort, daemon=True).start()
                 fetch_task.cancel()
             try:
                 await fetch_task
@@ -186,12 +190,15 @@ async def wado_retrieve_nifti(
 
     try:
         if level == "STUDY":
-            series_list = await sync_to_async(operator.find_series, thread_sensitive=False)(
-                QueryDataset.create(
-                    PatientID=query["PatientID"],
-                    StudyInstanceUID=query["StudyInstanceUID"],
-                )
+            series_query_ds = QueryDataset.create(
+                PatientID=query["PatientID"],
+                StudyInstanceUID=query["StudyInstanceUID"],
             )
+            # find_series is a generator that queries the PACS while it is iterated, so it must
+            # be consumed in the thread. Otherwise the query would block the event loop.
+            series_list = await sync_to_async(
+                lambda: list(operator.find_series(series_query_ds)), thread_sensitive=False
+            )()
 
             for series in series_list:
                 modality = getattr(series, "Modality", None)
@@ -241,7 +248,8 @@ async def _process_single_fetch(
     because the series was expected to contain image data (non-image modalities are filtered
     out before this function is called).
     """
-    async with TemporaryDirectory() as temp_dir:
+    # In production the web service removes folders with this prefix on startup
+    async with TemporaryDirectory(prefix="adit_web_") as temp_dir:
         temp_path = Path(temp_dir)
 
         for file_idx, dicom_image in enumerate(dicom_images):

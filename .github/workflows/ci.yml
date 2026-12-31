@@ -4,10 +4,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+concurrency:
+  # A new push to a pull request cancels the outdated run, runs on main always finish
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
-  ci:
+  lint:
     runs-on: "ubuntu-latest"
-    timeout-minutes: 25
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -16,21 +20,57 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        # Safe because the Docker build below is load-only and never pushed;
-        # revisit if this workflow ever publishes an image or runs on tags.
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 # zizmor: ignore[cache-poisoning]
+        # Safe because this workflow publishes nothing; revisit if it ever
+        # publishes an image or runs on tags.
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 # zizmor: ignore[cache-poisoning]
         with:
-          version: "0.13.10"
+          version: "0.14.0"
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version-file: "pyproject.toml"
+          python-version-file: ".python-version"
       - name: Install dependencies
         run: uv sync
       - name: Audit GitHub Actions workflows
         run: uv run zizmor .
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Run linting
+        # https://github.com/actions/runner/issues/241#issuecomment-745902718
+        shell: 'script -q -e -c "bash {0}"'
+        run: uv run cli lint
+  tests:
+    name: tests (${{ matrix.suite }})
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      # The result of one suite is still useful when the other one failed
+      fail-fast: false
+      matrix:
+        include:
+          - suite: unit
+            markers: not acceptance
+          - suite: e2e
+            markers: acceptance
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        # Safe because the Docker build below is load-only and never pushed;
+        # revisit if this workflow ever publishes an image or runs on tags.
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 # zizmor: ignore[cache-poisoning]
+        with:
+          version: "0.14.0"
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+      - name: Install dependencies
+        run: uv sync
       - name: Configure environment
         run: uv run cli init-workspace
       - name: Set up Docker Buildx
@@ -42,22 +82,40 @@ jobs:
           target: development
           load: true
           tags: |
+            adit_dev-init:latest
             adit_dev-web:latest
             adit_dev-default_worker:latest
             adit_dev-dicom_worker:latest
             adit_dev-mass_transfer_worker:latest
             adit_dev-receiver:latest
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Other branches can't read the cache of a pull request, it would only push the one
+          # of main out of the limited storage. Both suites build the same image, so one saves it.
+          cache-to: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'unit' && 'type=gha,mode=max' || '' }}
       - name: Start Docker containers
         run: uv run cli compose-up -- --detach --no-build
-      - name: Run linting
+      - name: Run tests
         # https://github.com/actions/runner/issues/241#issuecomment-745902718
         shell: 'script -q -e -c "bash {0}"'
-        run: uv run cli lint
-      - name: Run tests
-        shell: 'script -q -e -c "bash {0}"'
-        run: uv run cli test -- --cov
+        run: uv run cli test -- --cov -m "$MARKERS"
+        env:
+          MARKERS: ${{ matrix.markers }}
       - name: Stop Docker containers
         if: ${{ always() }}
         run: uv run cli compose-down
+  ci:
+    # The one status check that the rules of the main branch require
+    needs: [lint, tests]
+    # Otherwise a failed job would skip this one, and a skipped check counts as passed
+    if: ${{ always() }}
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require that all jobs succeeded
+        run: |
+          echo "lint: $LINT, tests: $TESTS"
+          [ "$LINT" = success ] && [ "$TESTS" = success ]
+        env:
+          LINT: ${{ needs.lint.result }}
+          TESTS: ${{ needs.tests.result }}

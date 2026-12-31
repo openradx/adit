@@ -11,5 +11,7 @@
     </c-page-heading>
 {% endblock heading %}
 {% block content %}
-    <div class="card">{% include "dicom_explorer/_server_infos.html" %}</div>
+    <div class="card">
+        <c-dicom-server-infos :server="server" />
+    </div>
 {% endblock content %}

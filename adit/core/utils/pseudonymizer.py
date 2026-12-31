@@ -6,6 +6,8 @@ from dicognito.anonymizer import Anonymizer
 from dicognito.value_keeper import ValueKeeper
 from django.conf import settings
 from pydicom import DataElement, Dataset
+from pydicom.config import IGNORE
+from pydicom.dataset import FileMetaDataset
 from pydicom.multival import MultiValue
 
 _PSEUDONYM_ALPHABET = string.ascii_uppercase + string.digits  # A-Z0-9
@@ -88,6 +90,24 @@ class Pseudonymizer:
         self.anonymizer.anonymize(ds)
         ds.PatientID = pseudonym
         ds.PatientName = pseudonym
+
+    def pseudonymize_series_uid(self, series_uid: str) -> str:
+        """
+        Return the UID that pseudonymize() gives to the series with the given UID.
+
+        Useful when the pseudonymized UID is needed before the first image is available. The
+        result only matches datasets that are pseudonymized by the same instance or by one
+        with the same seed.
+
+        :param series_uid: The original SeriesInstanceUID.
+        :return: The pseudonymized SeriesInstanceUID.
+        """
+        ds = Dataset()
+        ds.file_meta = FileMetaDataset()
+        # A PACS may return a non-conformant UID, which pydicom doesn't check in received images
+        ds.add(DataElement("SeriesInstanceUID", "UI", series_uid, validation_mode=IGNORE))
+        self.anonymizer.anonymize(ds)
+        return str(ds.SeriesInstanceUID)
 
 
 def _drop_empty_person_name_components(_: Dataset, element: DataElement) -> None:

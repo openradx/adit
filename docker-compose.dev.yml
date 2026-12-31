@@ -4,6 +4,11 @@ x-app: &default-app
   pull_policy: build
   environment:
     DJANGO_SETTINGS_MODULE: adit.settings.development
+
+x-after-init: &after-init
+  depends_on:
+    init:
+      condition: service_completed_successfully
   develop:
     watch:
       - action: sync
@@ -19,63 +24,62 @@ x-app: &default-app
 services:
   init:
     <<: *default-app
-    profiles:
-      - never
-
-  web:
-    <<: *default-app
-    image: ${STACK_NAME:-adit_dev}-web:latest
-    ports:
-      - ${WEB_DEV_PORT:-8000}:8000
-      - ${REMOTE_DEBUGGING_PORT:-5678}:${REMOTE_DEBUGGING_PORT:-5678}
+    image: ${STACK_NAME:-adit_dev}-init:latest
+    depends_on:
+      orthanc1:
+        condition: service_healthy
+      orthanc2:
+        condition: service_healthy
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py migrate &&
         ./manage.py create_superuser &&
         ./manage.py create_example_users &&
         ./manage.py create_example_groups &&
         ./manage.py populate_example_data &&
-        wait-for-it -s orthanc1.local:6501 -t 60 &&
         ./manage.py populate_orthancs &&
-        ./manage.py retry_stalled_jobs &&
-        ./manage.py runserver 0.0.0.0:8000
+        ./manage.py retry_stalled_jobs
       "
+
+  web:
+    <<: [*default-app, *after-init]
+    image: ${STACK_NAME:-adit_dev}-web:latest
+    ports:
+      - ${WEB_DEV_PORT:-8000}:8000
+      - ${REMOTE_DEBUGGING_PORT:-5678}:${REMOTE_DEBUGGING_PORT:-5678}
+    command: ./manage.py runserver 0.0.0.0:8000
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health/"]
 
   default_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-adit_dev}-default_worker:latest
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -l debug -q default --autoreload
       "
 
   dicom_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-adit_dev}-dicom_worker:latest
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -l debug -q dicom --autoreload
       "
 
   mass_transfer_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-adit_dev}-mass_transfer_worker:latest
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -l debug -q mass_transfer --autoreload
       "
 
   receiver:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-adit_dev}-receiver:latest
     ports:
       - ${RECEIVER_DEV_PORT:-11122}:11112

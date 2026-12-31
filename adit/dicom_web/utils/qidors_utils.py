@@ -10,7 +10,7 @@ from adit.core.utils.dicom_operator import DicomOperator
 
 from ..errors import BadGatewayApiError, ServiceUnavailableApiError
 
-logger = logging.getLogger("__name__")
+logger = logging.getLogger(__name__)
 
 
 async def qido_find(
@@ -21,27 +21,21 @@ async def qido_find(
 ) -> list[ResultDataset]:
     operator = DicomOperator(source_server)
 
+    if level == "STUDY":
+        find = operator.find_studies
+    elif level == "SERIES":
+        find = operator.find_series
+    elif level == "IMAGE":
+        find = operator.find_images
+    else:
+        raise ValueError(f"Invalid QIDO-RS level: {level}.")
+
     try:
-        if level == "STUDY":
-            results: list[ResultDataset] = list(
-                await sync_to_async(operator.find_studies, thread_sensitive=False)(
-                    query_ds, limit_results
-                )
-            )
-        elif level == "SERIES":
-            results: list[ResultDataset] = list(
-                await sync_to_async(operator.find_series, thread_sensitive=False)(
-                    query_ds, limit_results
-                )
-            )
-        elif level == "IMAGE":
-            results: list[ResultDataset] = list(
-                await sync_to_async(operator.find_images, thread_sensitive=False)(
-                    query_ds, limit_results
-                )
-            )
-        else:
-            raise ValueError(f"Invalid QIDO-RS level: {level}.")
+        # The find methods are generators that query the PACS while they are iterated, so they
+        # must be consumed in the thread. Otherwise the query would block the event loop.
+        results = await sync_to_async(
+            lambda: list(find(query_ds, limit_results)), thread_sensitive=False
+        )()
     except RetriableDicomError as err:
         logger.exception(err)
         raise ServiceUnavailableApiError(str(err))

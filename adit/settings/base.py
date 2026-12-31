@@ -73,10 +73,7 @@ INSTALLED_APPS = [
     "revproxy",
     "loginas",
     "django_cotton.apps.SimpleAppConfig",
-    "block_fragments.apps.SimpleAppConfig",
     "codemirror",
-    "crispy_forms",
-    "crispy_bootstrap5",
     "django_htmx",
     "django_tables2",
     "rest_framework",
@@ -119,16 +116,11 @@ TEMPLATES = [
         "OPTIONS": {
             "loaders": [
                 (
-                    "block_fragments.loader.Loader",
+                    "django.template.loaders.cached.Loader",
                     [
-                        (
-                            "django.template.loaders.cached.Loader",
-                            [
-                                "django_cotton.cotton_loader.Loader",
-                                "django.template.loaders.filesystem.Loader",
-                                "django.template.loaders.app_directories.Loader",
-                            ],
-                        )
+                        "django_cotton.cotton_loader.Loader",
+                        "django.template.loaders.filesystem.Loader",
+                        "django.template.loaders.app_directories.Loader",
                     ],
                 )
             ],
@@ -316,10 +308,6 @@ STATIC_URL = "/static/"
 # Additional (project wide) static files
 STATICFILES_DIRS = (BASE_PATH / "adit" / "static",)
 
-# For crispy forms
-CRISPY_ALLOWED_TEMPLATE_PACKS = "bootstrap5"
-CRISPY_TEMPLATE_PACK = "bootstrap5"
-
 # django-templates2
 DJANGO_TABLES2_TEMPLATE = "common/_django_tables2.html"
 
@@ -504,7 +492,7 @@ if not 0 <= C_MOVE_REFETCH_MAX_MISSING_PERCENT <= 100:
 # always fails.
 C_MOVE_FAIL_ON_INCOMPLETE = env.bool("C_MOVE_FAIL_ON_INCOMPLETE", default=True)
 
-# Pebble process timeout for mass transfer tasks. A task processes an entire partition
+# Process timeout for mass transfer tasks. A task processes an entire partition
 # (discovery + export + convert) and can run for hours.
 MASS_TRANSFER_PROCESS_TIMEOUT = 24 * 60 * 60  # seconds (24 hours)
 
@@ -513,6 +501,13 @@ MASS_TRANSFER_PROCESS_TIMEOUT = 24 * 60 * 60  # seconds (24 hours)
 # long before probing once more to distinguish a momentarily overloaded PACS from a
 # series that is truly archived/offline.
 MASS_TRANSFER_FETCH_RECONCILIATION_DELAY = 3  # seconds
+
+# The maximum number of series one mass transfer job can transfer (also for staff users). They
+# are only known when a partition is searched, so a partition that would exceed the limit fails
+# before it transfers anything. All series of a job must fit on one Excel sheet.
+MASS_TRANSFER_MAX_SERIES_PER_JOB = env.int("MASS_TRANSFER_MAX_SERIES_PER_JOB", default=500_000)
+if not 1 <= MASS_TRANSFER_MAX_SERIES_PER_JOB <= 1_000_000:
+    raise ImproperlyConfigured("MASS_TRANSFER_MAX_SERIES_PER_JOB must be between 1 and 1000000")
 
 # Show DICOM debug messages of pynetdicom
 ENABLE_DICOM_DEBUG_LOGGER = False
@@ -549,7 +544,8 @@ DICOM_TASK_LINEAR_WAIT = 120  # Add 2 minutes per retry
 # How long to wait in seconds before killing a dicom task that is not finished yet
 DICOM_TASK_PROCESS_TIMEOUT = 60 * 20  # 20 minutes
 
-# How often to check the database if the DICOM task should be canceled
+# How often to check if a running DICOM task should be canceled (in memory; Procrastinate
+# itself listens for abort requests in the database)
 DICOM_TASK_CANCELED_MONITOR_INTERVAL = 10  # 10 seconds
 
 # The maximum number of batch queries a normal user can process in one job

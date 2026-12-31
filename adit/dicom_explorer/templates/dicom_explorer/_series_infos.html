@@ -1,22 +1,17 @@
 <dl class="row card-body mb-0">
-    <dt class="col-sm-3">Series Instance UID</dt>
-    <dd class="col-sm-9">
+    <c-detail-row label="Series Instance UID">
         {{ series.SeriesInstanceUID }}
-    </dd>
-    <dt class="col-sm-3">Series Number</dt>
-    <dd class="col-sm-9">
+    </c-detail-row>
+    <c-detail-row label="Series Number">
         {{ series.SeriesNumber|default_if_none:"—" }}
-    </dd>
-    <dt class="col-sm-3">Series Description</dt>
-    <dd class="col-sm-9">
+    </c-detail-row>
+    <c-detail-row label="Series Description">
         {{ series.SeriesDescription|default:"—" }}
-    </dd>
-    <dt class="col-sm-3">Modality</dt>
-    <dd class="col-sm-9">
+    </c-detail-row>
+    <c-detail-row label="Modality">
         {{ series.Modality|default:"—" }}
-    </dd>
-    <dt class="col-sm-3"># Images</dt>
-    <dd class="col-sm-9">
+    </c-detail-row>
+    <c-detail-row label="# Images">
         {{ series.NumberOfSeriesRelatedInstances|default_if_none:"—" }}
-    </dd>
+    </c-detail-row>
 </dl>

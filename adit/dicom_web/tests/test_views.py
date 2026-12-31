@@ -627,6 +627,21 @@ class TestStoreImages:
 
     @pytest.mark.asyncio
     @pytest.mark.django_db(transaction=True)
+    async def test_incomplete_body_returns_400(self):
+        """An incomplete upload must not be answered with a success without any images."""
+        token, server = await setup_user_and_server(source=False, destination=True)
+
+        url = reverse("stow_rs-series", args=[server.ae_title])
+        response = await AsyncClient().post(
+            url,
+            data=b"--adittest\r\nContent-Type: application/dicom\r\n",
+            content_type=STOW_CONTENT_TYPE,
+            headers=_auth(token),
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    @pytest.mark.django_db(transaction=True)
     async def test_successful_store_collects_referenced_sop(self):
         token, server = await setup_user_and_server(source=False, destination=True)
         ds = make_image(

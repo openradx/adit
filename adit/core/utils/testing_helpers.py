@@ -2,6 +2,7 @@ import asyncio
 import functools
 import io
 import os
+import queue
 from collections.abc import Callable, Iterable
 from typing import Any
 from unittest.mock import MagicMock, create_autospec
@@ -72,6 +73,9 @@ class DicomTestHelper:
 def create_association_mock() -> MagicMock:
     assoc = create_autospec(Association)
     assoc.is_established = True
+    # Only set in the constructor of an association, so the spec doesn't know it
+    assoc.dimse = MagicMock()
+    assoc.dimse.msg_queue = queue.Queue()
     return assoc
 
 

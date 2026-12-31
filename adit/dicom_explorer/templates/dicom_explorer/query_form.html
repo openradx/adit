@@ -1,5 +1,4 @@
 {% extends "dicom_explorer/dicom_explorer_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% block title %}
     DICOM Explorer
 {% endblock title %}
@@ -7,5 +6,22 @@
     <c-page-heading title="DICOM Explorer" />
 {% endblock heading %}
 {% block content %}
-    <p>{% crispy form %}</p>
+    <form method="get">
+        <c-form-errors :form="form" />
+        {% for field in form %}
+            <div class="row">
+                <label for="{{ field.id_for_label }}" class="col-form-label pt-0 col-md-2">
+                    {{ field.label }}{% if field.field.required %}<span aria-hidden="true">*</span>{% endif %}
+                </label>
+                <div class="col-md-10">
+                    <c-form-field :field="field" :show-label="False" />
+                </div>
+            </div>
+        {% endfor %}
+        <div class="row">
+            <div class="col-md-10 offset-md-2">
+                <button type="submit" name="query" value="Query" class="btn btn-primary">Query</button>
+            </div>
+        </div>
+    </form>
 {% endblock content %}

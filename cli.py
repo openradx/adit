@@ -21,8 +21,6 @@ app.command()(commands.compose_build)
 app.command()(commands.compose_pull)
 app.command()(commands.compose_up)
 app.command()(commands.compose_down)
-app.command()(commands.stack_deploy)
-app.command()(commands.stack_rm)
 app.command()(commands.lint)
 app.command()(commands.format_code)
 app.command()(commands.test)
@@ -52,7 +50,7 @@ def populate_orthancs(
     if reset:
         cmd += " --reset"
 
-    helper.execute_cmd(cmd)
+    helper.execute_cmd(cmd, env=helper.get_compose_env())
 
 
 @app.command()

@@ -3,9 +3,6 @@ import secrets
 from typing import Annotated, Literal, cast
 
 from adit_radis_shared.accounts.models import User
-from codemirror.widgets import CodeMirror
-from crispy_forms.helper import FormHelper
-from crispy_forms.layout import HTML, Column, Div, Field, Layout, Row, Submit
 from django import forms
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, model_validator
@@ -16,6 +13,7 @@ from adit.core.models import DicomNode
 
 from .models import MassTransferJob, MassTransferTask
 from .utils.partitions import build_partitions
+from .widgets import JsonEditor
 
 
 class FilterSchema(BaseModel):
@@ -95,7 +93,7 @@ class MassTransferJobForm(forms.ModelForm):
     filters_json = forms.CharField(
         label="Filters (JSON)",
         initial=FILTERS_JSON_EXAMPLE,
-        widget=CodeMirror(mode={"name": "javascript", "json": True}),
+        widget=JsonEditor,
         help_text=(
             "A JSON array of filter objects. Each filter can have: "
             "mode ('include' or 'exclude', default 'include'), "
@@ -176,77 +174,16 @@ class MassTransferJobForm(forms.ModelForm):
             self.initial["pseudonym_salt"] = secrets.token_hex()
 
         self.fields["source"] = DicomNodeChoiceField("source", self.user)
-        self.fields["source"].widget.attrs["@change"] = "onSourceChange($event)"
-
         self.fields["destination"] = DicomNodeChoiceField("destination", self.user)
-        self.fields["destination"].widget.attrs["x-init"] = "initDestination($el)"
-        self.fields["destination"].widget.attrs["@change"] = "onDestinationChange($event)"
 
-        self.fields["partition_granularity"].widget.attrs["@change"] = "onGranularityChange($event)"
-
-        self.fields["pseudonymize"].widget.attrs["x-model"] = "pseudonymize"
-
-        self.fields["send_finished_mail"].widget.attrs["@change"] = (
-            "onSendFinishedMailChange($event)"
+        self.can_transfer_unpseudonymized = self.user.has_perm(
+            "mass_transfer.can_transfer_unpseudonymized"
         )
-
-        self.helper = FormHelper(self)
-        self.helper.layout = Layout(
-            Div(
-                HTML("<div class='card-header fw-semibold'>Transfer scope</div>"),
-                Div(
-                    Row(
-                        Column(Field("source"), css_class="col-md-6"),
-                        Column(Field("destination"), css_class="col-md-6"),
-                        css_class="g-3",
-                    ),
-                    Row(
-                        Column(Field("start_date"), css_class="col-md-6"),
-                        Column(Field("end_date"), css_class="col-md-6"),
-                        css_class="g-3",
-                    ),
-                    Row(
-                        Column(Field("partition_granularity"), css_class="col-md-6"),
-                        Column(Field("pseudonymize"), css_class="col-md-6"),
-                        css_class="g-3",
-                    ),
-                    Div(
-                        Field("pseudonym_salt"),
-                        css_id="salt-wrapper",
-                        **{"x-show": "showSalt"},
-                    ),
-                    Row(
-                        Column(
-                            Div(
-                                Field("convert_to_nifti"),
-                                **{
-                                    "x-effect": (
-                                        "const cb = $el.querySelector('input[type=checkbox]');"
-                                        " if (cb) cb.disabled = !isDestinationFolder;"
-                                    ),
-                                },
-                            ),
-                            css_class="col-md-6",
-                        ),
-                        Column(Field("send_finished_mail"), css_class="col-md-6"),
-                        css_class="g-3",
-                    ),
-                    css_class="card-body",
-                ),
-                css_class="card mb-3",
-            ),
-            Div(
-                HTML("<div class='card-header fw-semibold'>Filters</div>"),
-                Div(
-                    Field("filters_json"),
-                    css_class="card-body",
-                ),
-                css_class="card mb-3",
-            ),
-        )
-        self.helper.render_unmentioned_fields = False
-        self.helper.attrs["x-data"] = "massTransferJobForm()"
-        self.helper.add_input(Submit("save", "Create Job"))
+        if not self.can_transfer_unpseudonymized:
+            # A disabled field ignores the submitted value and keeps its initial one.
+            pseudonymize_field = self.fields["pseudonymize"]
+            pseudonymize_field.disabled = True
+            pseudonymize_field.help_text = "You are only allowed to transfer pseudonymized."
 
     def clean_source(self):
         source = cast(DicomNode, self.cleaned_data["source"])
@@ -261,6 +198,12 @@ class MassTransferJobForm(forms.ModelForm):
         if not destination.is_accessible_by_user(self.user, "destination"):
             raise ValidationError("You do not have access to this destination.")
         return destination
+
+    def clean_pseudonymize(self):
+        pseudonymize: bool = self.cleaned_data["pseudonymize"]
+        if not pseudonymize and not self.can_transfer_unpseudonymized:
+            raise ValidationError("You are only allowed to transfer pseudonymized.")
+        return pseudonymize
 
     def clean(self):
         cleaned = super().clean()

@@ -115,32 +115,3 @@ def test_form_rejects_inaccessible_destination():
     )
     assert not form.is_valid()
     assert "destination" in form.errors
-
-
-@pytest.mark.django_db
-def test_form_helper_and_layout_configured():
-    """The crispy FormHelper carries the htmx/alpine attributes the template relies on."""
-    user, _ = _user_with_destination()
-    form = UploadForm(user=user, action="transfer")
-
-    assert form.helper.attrs["hx-post"] == ""
-    assert form.helper.attrs["enctype"] == "multipart/form-data"
-    assert form.helper.attrs["id"] == "myForm"
-    # The destination + pseudonym fields are wired up.
-    assert "destination" in form.fields
-    assert form.fields["pseudonym"].required is True
-    assert form.fields["destination"].required is True
-
-
-@pytest.mark.django_db
-def test_build_option_field_merges_additional_attrs():
-    """build_option_field merges caller-supplied attrs with the enter-key guard
-    (forms.py:86-90)."""
-    user, _ = _user_with_destination()
-    form = UploadForm(user=user, action="transfer")
-
-    column = form.build_option_field("pseudonym", additional_attrs={"data-x": "1"})
-    field = column.fields[0]
-    # Both the additional attr and the default keydown guard are present.
-    assert field.attrs["data-x"] == "1"
-    assert "@keydown.enter.prevent" in field.attrs

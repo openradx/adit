@@ -6,6 +6,7 @@ import struct
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -249,57 +250,45 @@ async def test_partial_file_is_removed_when_subscription_is_cancelled_mid_file(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.asyncio
-async def test_received_file_is_removed_when_subscription_is_cancelled_while_closing_it(
+def test_partial_file_is_closed_and_removed_when_the_event_loop_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # Arrange: closing the received file takes a while, as it runs in a thread
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    closing = asyncio.Event()
-    to_thread = asyncio.to_thread
-
-    async def slow_to_thread(func, /, *args, **kwargs):
-        if getattr(func, "__name__", None) != "close":
-            return await to_thread(func, *args, **kwargs)
-        # The close goes on in its thread when the waiting task is cancelled
-        closed = asyncio.ensure_future(to_thread(func, *args, **kwargs))
-        closing.set()
-        await asyncio.sleep(0.5)
-        return await closed
-
-    monkeypatch.setattr(asyncio, "to_thread", slow_to_thread)
 
     async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        await reader.readline()
-        writer.write(SUBSCRIBED_ACK)
-        writer.write(struct.pack("!I", 10))
-        writer.write(b"{}\n")
-        writer.write(b"x" * 10)
-        await writer.drain()
-        await reader.read()
-        writer.close()
-        await writer.wait_closed()
+        try:
+            await reader.readline()
+            writer.write(SUBSCRIBED_ACK)
+            # Announce 1000 bytes, send 10 of them and keep the connection open
+            writer.write(struct.pack("!I", 1000))
+            writer.write(b"{}\n")
+            writer.write(b"x" * 10)
+            await writer.drain()
+            await reader.read()
+        finally:
+            writer.close()
 
-    server = await asyncio.start_server(handle_connection, HOST, PORT)
-    received: list[str] = []
+    async def cancel_subscription_mid_file():
+        # The only thread is busy, so nothing handed over to it would have started when
+        # asyncio.run cancels the subscription for the second time
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        loop.run_in_executor(None, time.sleep, 0.5)
 
-    try:
+        server = await asyncio.start_server(handle_connection, HOST, PORT)
         client = FileTransmitClient(HOST, PORT)
         subscribe_task = asyncio.create_task(
-            client.subscribe("foobar", lambda filename, metadata: received.append(filename))
+            client.subscribe("foobar", lambda filename, metadata: True)
         )
-        await asyncio.wait_for(closing.wait(), timeout=5)
-
-        # Act
-        subscribe_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await subscribe_task
-    finally:
+        async with asyncio.timeout(5):
+            while not list(tmp_path.iterdir()):
+                await asyncio.sleep(0.05)
         server.close()
-        await server.wait_closed()
+        subscribe_task.cancel()
 
-    # Assert: the complete file never reached the handler, so it must not be left behind
-    assert received == []
+    # An unclosed file fails the test with a ResourceWarning
+    asyncio.run(cancel_subscription_mid_file())
+
     assert list(tmp_path.iterdir()) == []
 
 
@@ -560,7 +549,7 @@ async def test_publish_file_too_large_for_a_frame_queues_nothing(monkeypatch: py
         async def getsize(path):
             return 2**32  # doesn't fit the 4 byte size of a frame
 
-        monkeypatch.setattr("adit.core.utils.file_transmit.os.path.getsize", getsize)
+        monkeypatch.setattr("adit.core.utils.file_transmit.async_os.path.getsize", getsize)
         with pytest.raises(struct.error):
             await server.publish_file(
                 "foobar", _sample(), release=lambda sent: released.append("f")

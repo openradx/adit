@@ -40,7 +40,7 @@ from .site import job_stats_collectors
 def health(request: HttpRequest) -> JsonResponse:
     """Return a simple response so external systems can verify the service is up."""
 
-    return JsonResponse({"status": "ok"})
+    return JsonResponse({"status": "ok", "version": settings.PROJECT_VERSION})
 
 
 @staff_member_required
@@ -67,6 +67,7 @@ class DicomJobListView(LoginRequiredMixin, SingleTableMixin, PageSizeSelectMixin
     model: type[DicomJob]
     table_class: type[Table]
     filterset_class: type[FilterSet]
+    strict = False
     template_name: str
     request: AuthenticatedHttpRequest
 
@@ -130,6 +131,7 @@ class DicomJobDetailView(
 ):
     table_class: type[Table]
     filterset_class: type[FilterSet]
+    strict = False
     model: type[DicomJob]
     context_object_name: str
     template_name: str

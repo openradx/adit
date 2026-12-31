@@ -1,5 +1,4 @@
 {% extends "mass_transfer/mass_transfer_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     New Mass Transfer Job
@@ -12,9 +11,6 @@
             border: 1px solid #ced4da;
             border-radius: 0.375rem;
             font-size: 0.85em;
-            height: auto;
-            min-height: 200px;
-            max-height: 400px;
         }
         [data-bs-theme="dark"] .CodeMirror {
             background: #1e1e1e;
@@ -69,9 +65,61 @@
     </c-page-heading>
 {% endblock heading %}
 {% block content %}
-    {% crispy form %}
-{% endblock content %}
-{% block script %}
-    {{ block.super }}
+    {# The editor starts in a script right behind its text area, so it must be loaded before the form #}
     {{ form.media.js }}
-{% endblock script %}
+    <form method="post" x-data="massTransferJobForm()">
+        {% csrf_token %}
+        <c-form-errors :form="form" />
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Transfer scope</div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.source" @change="onSourceChange($event)" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.destination"
+                                      x-init="initDestination($el)"
+                                      @change="onDestinationChange($event)" />
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.start_date" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.end_date" />
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.partition_granularity"
+                                      @change="onGranularityChange($event)" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.pseudonymize" x-model="pseudonymize" />
+                    </div>
+                </div>
+                <div x-show="showSalt">
+                    <c-form-field :field="form.pseudonym_salt" />
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.convert_to_nifti" ::disabled="!isDestinationFolder" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.send_finished_mail"
+                                      @change="onSendFinishedMailChange($event)" />
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Filters</div>
+            <div class="card-body">
+                <c-form-field :field="form.filters_json" />
+            </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Create Job</button>
+    </form>
+{% endblock content %}
