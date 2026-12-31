@@ -110,7 +110,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.33.0" },
+    { name = "adit-radis-shared", git = "https://github.com/openradx/adit-radis-shared.git?tag=0.34.0" },
     { name = "adrf", specifier = ">=0.1.9" },
     { name = "aiofiles", specifier = ">=24.1.0" },
     { name = "asyncinotify", specifier = ">=4.2.0" },
@@ -220,7 +220,7 @@ requires-dist = [
 [[package]]
 name = "adit-radis-shared"
 version = "0.0.0"
-source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.33.0#237727c923409c4c42260383a9ad7ef3d9e3a3c4" }
+source = { git = "https://github.com/openradx/adit-radis-shared.git?tag=0.34.0#57de9740673f4690dfe08d9288e9a921ff20948d" }
 dependencies = [
     { name = "channels" },
     { name = "cryptography" },

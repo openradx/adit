@@ -22,6 +22,7 @@ from pytest_mock import MockerFixture
 from rest_framework.exceptions import NotFound
 
 from adit.core.factories import DicomServerFactory
+from adit.core.types import StudyParams
 from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.dicom_dataset import ResultDataset
 from adit.selective_transfer.utils.dicom_downloader import DicomDownloader
@@ -218,6 +219,49 @@ def test_fetch_put_study_fetches_whole_study_without_pseudonym(
     operator_mock.fetch_series.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("salt", "same_uids"), [("my-salt", True), ("", False)])
+async def test_retrieve_study_pseudonymizes_alike_only_with_salt(
+    mocker: MockerFixture, settings, salt: str, same_uids: bool
+):
+    settings.PSEUDONYMIZATION_SALT = salt
+    study_params: StudyParams = {
+        "study_date": date(2019, 9, 23),
+        "study_time": time(8, 0),
+        "study_modalities": ["CT"],
+        "pseudonym": "PSEUDO1",
+        "trial_protocol_id": None,
+        "trial_protocol_name": None,
+    }
+
+    async def download() -> Dataset:
+        downloader = DicomDownloader(server_id="1")
+        fetch_put_study = mocker.patch.object(downloader, "_fetch_put_study")
+        await downloader.retrieve_study(
+            user=mocker.MagicMock(),
+            patient_id="1001",
+            study_uid="1.2.3.4",
+            study_params=study_params,
+        )
+        await asyncio.gather(*downloader._tasks)
+
+        ds = Dataset()
+        ds.StudyInstanceUID = "1.2.3.4"
+        ds.SeriesInstanceUID = "1.2.3.4.5"
+        ds.SOPInstanceUID = "1.2.3.4.5.6"
+        ds.file_meta = FileMetaDataset()
+        fetch_put_study.call_args.kwargs["modifier"](ds)
+        return ds
+
+    first = await download()
+    second = await download()
+
+    assert first.StudyInstanceUID != "1.2.3.4"
+    assert (first.StudyInstanceUID == second.StudyInstanceUID) is same_uids
+    assert (first.SeriesInstanceUID == second.SeriesInstanceUID) is same_uids
+    assert (first.SOPInstanceUID == second.SOPInstanceUID) is same_uids
+
+
 def _start_download(downloader: DicomDownloader, mocker: MockerFixture):
     return downloader.download_study(
         user=mocker.MagicMock(),
@@ -260,6 +304,34 @@ async def test_download_contains_all_images_when_fetching_is_faster_than_zipping
 
     names = ZipFile(BytesIO(content)).namelist()
     assert len(set(names)) == image_count
+    assert not any("error.txt" in name for name in names)
+
+
+@pytest.mark.asyncio
+async def test_download_contains_all_images_when_fetching_ends_at_once(mocker: MockerFixture):
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, 11):
+            callback(_image(i))
+
+    def run_at_once(func, thread_sensitive):
+        async def call(**kwargs):
+            return func(**kwargs)
+
+        return call
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+    # The fetch is done before the task that waits for its end has started
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.sync_to_async", run_at_once)
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    await downloader.wait_until_ready()
+    content = b"".join([chunk async for chunk in stream])
+
+    names = ZipFile(BytesIO(content)).namelist()
+    assert len(names) == 10
     assert not any("error.txt" in name for name in names)
 
 
