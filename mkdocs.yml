@@ -12,6 +12,8 @@ hooks:
 
 theme:
   name: material
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
   palette:
     # Palette toggle for light mode
     - scheme: default

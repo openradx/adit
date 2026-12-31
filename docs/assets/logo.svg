@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="ADIT">
+  <rect width="120" height="120" rx="26" fill="#16225C"/>
+  <g fill="none" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="70" y="24" width="26" height="26" rx="7" fill="#fff" stroke="none"/>
+    <rect x="24" y="70" width="26" height="26" rx="7" fill="#4ADE9A" stroke="none"/>
+    <path d="M58 32H45Q37 32 37 40V59M27 49.5L37 59.5L47 49.5" stroke="#4ADE9A"/>
+    <path d="M62 88H75Q83 88 83 80V61M93 70.5L83 60.5L73 70.5" stroke="#fff"/>
+  </g>
+</svg>
