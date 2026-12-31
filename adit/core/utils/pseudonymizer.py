@@ -1,8 +1,13 @@
 import hashlib
 import hmac
 import string
+from collections.abc import Iterator
 
 from dicognito.anonymizer import Anonymizer
+from dicognito.datetimeanonymizer import DateTimeAnonymizer
+from dicognito.element_anonymizer import ElementAnonymizer
+from dicognito.randomizer import Randomizer
+from dicognito.unwantedelements import UnwantedElementsStripper
 from dicognito.value_keeper import ValueKeeper
 from django.conf import settings
 from pydicom import DataElement, Dataset
@@ -11,6 +16,20 @@ from pydicom.dataset import FileMetaDataset
 from pydicom.multival import MultiValue
 
 _PSEUDONYM_ALPHABET = string.ascii_uppercase + string.digits  # A-Z0-9
+
+# The range from which dicognito takes the offset of the other dates
+_MIN_BIRTH_DATE_OFFSET_HOURS = 62 * 24
+_MAX_BIRTH_DATE_OFFSET_HOURS = 730 * 24
+
+# The concept (DCM, 121031) "Subject Birth Date" of structured reports
+_BIRTH_DATE_CONCEPT = ("DCM", "121031")
+
+# Private creator, group and element offset of the birth dates in pydicom's private dictionary
+_PRIVATE_BIRTH_DATES = {
+    ("DLX_PATNT_01", 0x0011, 0x01),
+    ("SIEMENS CM VA0 CMS", 0x0013, 0x30),
+    ("SIEMENS RA GEN", 0x0011, 0x30),
+}
 
 
 def compute_pseudonym(seed: str, identifier: str, length: int) -> str:
@@ -43,6 +62,78 @@ def compute_seed(pseudonym: str | None) -> str | None:
     return hmac.new(salt.encode("utf8"), pseudonym.encode("utf8"), hashlib.sha256).hexdigest()
 
 
+class BirthDateAnonymizer(ElementAnonymizer):
+    """Shifts the birth date independently of all other dates.
+
+    dicognito shifts all dates of a dataset by one offset. As some dates are kept (see
+    SKIP_ELEMENTS_ANONYMIZATION), it can be calculated from a shifted date of the same day. The
+    offset of the birth date is therefore derived from the seed and the birth date itself, so
+    that it is the same in all studies of a patient, but not for all patients with this seed.
+    """
+
+    def __init__(self, seed: str | None = None) -> None:
+        self._randomizer = Randomizer(seed)
+
+    def __call__(self, dataset: Dataset, data_element: DataElement) -> bool:
+        if not self._is_birth_date(dataset, data_element):
+            return False
+
+        if data_element.keyword == "TextValue":
+            # The format is unknown, but the element must not be empty
+            data_element.value = "REMOVED"
+            return True
+
+        offset_range = _MAX_BIRTH_DATE_OFFSET_HOURS - _MIN_BIRTH_DATE_OFFSET_HOURS
+        # Old images may have the format YYYY.MM.DD
+        birth_date = str(data_element.value).replace(".", "")
+        if data_element.VR == "DT":
+            birth_date = birth_date[:8]
+        random_int = self._randomizer.to_int(f"birth_date_offset{birth_date}")
+        offset_hours = _MIN_BIRTH_DATE_OFFSET_HOURS + random_int % offset_range
+        # Also shifts PatientBirthTime
+        return DateTimeAnonymizer(-offset_hours)(dataset, data_element)
+
+    def _is_birth_date(self, dataset: Dataset, data_element: DataElement) -> bool:
+        if data_element.keyword == "PatientBirthDate":
+            return True
+        if data_element.keyword not in ("Date", "DateTime", "TextValue"):
+            return False
+        # A content item of a structured report can't be removed, as others may refer to it by
+        # its position.
+        return any(
+            (concept.get("CodingSchemeDesignator"), concept.get("CodeValue")) == _BIRTH_DATE_CONCEPT
+            for concept in dataset.get("ConceptNameCodeSequence") or []
+        )
+
+    def describe_actions(self) -> Iterator[str]:
+        yield "Replace the birth date with a date that precedes the original"
+        yield "Replace a birth date that is stored as text in a structured report"
+
+
+class PrivateBirthDateStripper(ElementAnonymizer):
+    """Removes private elements that are known to contain the birth date.
+
+    dicognito leaves them unchanged or shifts them by the offset of the other dates.
+    """
+
+    def __call__(self, dataset: Dataset, data_element: DataElement) -> bool:
+        tag = data_element.tag
+        if not tag.is_private or tag.is_private_creator:
+            return False
+
+        creator = dataset.get((tag.group, tag.element >> 8))
+        # Compare regardless of the number of spaces inside the name
+        name = " ".join(str(creator.value).split()) if creator else ""
+        if (name, tag.group, tag.element & 0xFF) not in _PRIVATE_BIRTH_DATES:
+            return False
+
+        del dataset[tag]
+        return True
+
+    def describe_actions(self) -> Iterator[str]:
+        yield "Remove private elements with the birth date"
+
+
 class Pseudonymizer:
     """
     A utility class for pseudonymizing (or anonymizing) DICOM data.
@@ -73,6 +164,15 @@ class Pseudonymizer:
         anonymizer = Anonymizer(seed=seed)
         for element in settings.SKIP_ELEMENTS_ANONYMIZATION:
             anonymizer.add_element_handler(ValueKeeper(element))
+        anonymizer.add_element_handler(BirthDateAnonymizer(seed))
+        anonymizer.add_element_handler(PrivateBirthDateStripper())
+        # Free text that dicognito doesn't recognize as dates
+        anonymizer.add_element_handler(
+            UnwantedElementsStripper(
+                "PatientBirthDateInAlternativeCalendar",
+                "PatientDeathDateInAlternativeCalendar",
+            )
+        )
         return anonymizer
 
     def pseudonymize(self, ds: Dataset, pseudonym: str) -> None:
