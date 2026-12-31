@@ -29,7 +29,7 @@ When data is transferred or downloaded from a server, the following date/time ta
 - Content Date/Time
 - Frame Reference Date/Time
 
-The DICOM Upload does not preserve them. It shifts these dates backwards by about 2 months to 2 years, together with the birth date and all other dates, and the times can change by some hours. The offset is the same for all files of an upload, so the intervals between their studies and series stay almost the same.
+The DICOM Upload does not preserve them. It shifts these dates backwards by about 2 months to 2 years, together with the birth date and all other dates, and the times can change by some hours. The offset is the same for all files of an upload, so the intervals between their studies and series stay almost the same. Dates inside a DICOM sequence with several items are shifted by a multiple of the offset, which can be more than 2 years.
 
 **Q: Does ADIT preserve patient age during anonymization?**
 
