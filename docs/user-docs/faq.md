@@ -11,6 +11,8 @@ A: ADIT uses the dicognito library to:
 - **Add trial information** if specified
 - **Maintain consistency** across multiple studies for the same patient
 
+The DICOM Upload is an exception: it pseudonymizes the files in your browser with a different library (dicom-web-anonymizer), which treats dates and times differently (see below).
+
 **Q: What DICOM tags are anonymized?**
 
 A: ADIT anonymizes standard identifying tags including:
@@ -19,7 +21,7 @@ A: ADIT anonymizes standard identifying tags including:
 - Referring Physician, Institution Name
 - Other tags according to DICOM anonymization profiles
 
-The following date/time tags are preserved to maintain clinical context:
+When data is transferred or downloaded from a server, the following date/time tags are preserved to maintain clinical context:
 
 - Study Date, Study Time
 - Series Date, Series Time
@@ -27,9 +29,13 @@ The following date/time tags are preserved to maintain clinical context:
 - Content Date/Time
 - Frame Reference Date/Time
 
+The DICOM Upload does not preserve them. It shifts these dates backwards by about 2 months to 2 years, together with the birth date and all other dates, and the times can change by some hours. The offset is the same for all files of an upload, so the intervals between their studies and series stay almost the same.
+
 **Q: Does ADIT preserve patient age during anonymization?**
 
-A: Only approximately. dicognito shifts all dates in the data set backwards by a random offset between 62 and 730 days, including the PatientBirthDate. ADIT keeps the study, series, acquisition, content and frame reference dates and times unchanged (see above) to preserve the clinical timeline. As a consequence, an age calculated from the anonymized birth date and the original study date is between 2 months and 2 years higher than the real age. A PatientAge tag in the header is not modified. If the exact age matters for your analysis, record it before the transfer (e.g. with a batch query).
+A: Only approximately when data is transferred or downloaded from a server. dicognito shifts all dates in the data set backwards by a random offset between 62 and 730 days, including the PatientBirthDate. ADIT keeps the study, series, acquisition, content and frame reference dates and times unchanged (see above) to preserve the clinical timeline. As a consequence, an age calculated from the anonymized birth date and the original study date is between 2 months and 2 years higher than the real age. A PatientAge tag in the header is not modified. If the exact age matters for your analysis, record it before the transfer (e.g. with a batch query).
+
+The DICOM Upload shifts the birth date and the study date by the same offset, so an age calculated from them is correct to within a day.
 
 **Q: Which DICOM protocols are supported for my server?**
 
