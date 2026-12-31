@@ -1,8 +1,13 @@
 import hashlib
 import hmac
 import string
+from collections.abc import Iterator
 
 from dicognito.anonymizer import Anonymizer
+from dicognito.datetimeanonymizer import DateTimeAnonymizer
+from dicognito.element_anonymizer import ElementAnonymizer
+from dicognito.randomizer import Randomizer
+from dicognito.unwantedelements import UnwantedElementsStripper
 from dicognito.value_keeper import ValueKeeper
 from django.conf import settings
 from pydicom import DataElement, Dataset
@@ -11,6 +16,10 @@ from pydicom.dataset import FileMetaDataset
 from pydicom.multival import MultiValue
 
 _PSEUDONYM_ALPHABET = string.ascii_uppercase + string.digits  # A-Z0-9
+
+# The range from which dicognito takes the offset of the other dates
+_MIN_BIRTH_DATE_OFFSET_HOURS = 62 * 24
+_MAX_BIRTH_DATE_OFFSET_HOURS = 730 * 24
 
 
 def compute_pseudonym(seed: str, identifier: str, length: int) -> str:
@@ -43,6 +52,32 @@ def compute_seed(pseudonym: str | None) -> str | None:
     return hmac.new(salt.encode("utf8"), pseudonym.encode("utf8"), hashlib.sha256).hexdigest()
 
 
+class BirthDateAnonymizer(ElementAnonymizer):
+    """Shifts the birth date independently of all other dates.
+
+    dicognito shifts all dates of a dataset by one offset. As some dates are kept (see
+    SKIP_ELEMENTS_ANONYMIZATION), it can be calculated from a shifted date of the same day. The
+    offset of the birth date is therefore derived from the seed and the birth date itself, so
+    that it is the same in all studies of a patient, but not for all patients with this seed.
+    """
+
+    def __init__(self, seed: str | None = None) -> None:
+        self._randomizer = Randomizer(seed)
+
+    def __call__(self, dataset: Dataset, data_element: DataElement) -> bool:
+        if data_element.keyword != "PatientBirthDate":
+            return False
+
+        offset_range = _MAX_BIRTH_DATE_OFFSET_HOURS - _MIN_BIRTH_DATE_OFFSET_HOURS
+        random_int = self._randomizer.to_int(f"birth_date_offset{data_element.value}")
+        offset_hours = _MIN_BIRTH_DATE_OFFSET_HOURS + random_int % offset_range
+        # Also shifts PatientBirthTime
+        return DateTimeAnonymizer(-offset_hours)(dataset, data_element)
+
+    def describe_actions(self) -> Iterator[str]:
+        yield "Replace PatientBirthDate with a date that precedes the original"
+
+
 class Pseudonymizer:
     """
     A utility class for pseudonymizing (or anonymizing) DICOM data.
@@ -73,6 +108,14 @@ class Pseudonymizer:
         anonymizer = Anonymizer(seed=seed)
         for element in settings.SKIP_ELEMENTS_ANONYMIZATION:
             anonymizer.add_element_handler(ValueKeeper(element))
+        anonymizer.add_element_handler(BirthDateAnonymizer(seed))
+        # Free text that dicognito doesn't recognize as dates
+        anonymizer.add_element_handler(
+            UnwantedElementsStripper(
+                "PatientBirthDateInAlternativeCalendar",
+                "PatientDeathDateInAlternativeCalendar",
+            )
+        )
         return anonymizer
 
     def pseudonymize(self, ds: Dataset, pseudonym: str) -> None:
