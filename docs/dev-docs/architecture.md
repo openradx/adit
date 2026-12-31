@@ -28,7 +28,18 @@ ADIT uses [Procrastinate](https://procrastinate.readthedocs.io/en/stable/), a Po
 
 **Tasks** (`adit/core/tasks.py`, `adit/mass_transfer/tasks.py`): `process_dicom_task` (`dicom` queue), `process_mass_transfer_task` (`mass_transfer` queue), `queue_mass_transfer_tasks` and `check_disk_space` (`default` queue), `sweep_stale_tasks_periodic` (see below). `backup_db`, `retry_stalled_jobs` and `broadcast_mail` come from `adit_radis_shared`.
 
-Tasks run in a separate process with a timeout (`DICOM_TASK_PROCESS_TIMEOUT`, 20 minutes; `MASS_TRANSFER_PROCESS_TIMEOUT` for mass transfers). A `RetriableDicomError` retries the task up to `DICOM_TASK_MAX_ATTEMPTS` (3) times with linear backoff (2 → 4 → 6 minutes); transient network errors are retried first at the connector level by [stamina](https://stamina.hynek.me/).
+DICOM tasks run in a separate process with a timeout (`DICOM_TASK_PROCESS_TIMEOUT`, 20 minutes; `MASS_TRANSFER_PROCESS_TIMEOUT` for mass transfers), see [Task process](#task-process). A `RetriableDicomError` retries the task up to `DICOM_TASK_MAX_ATTEMPTS` (3) times with linear backoff (2 → 4 → 6 minutes); transient network errors are retried first at the connector level by [stamina](https://stamina.hynek.me/).
+
+#### Task process
+
+`run_dicom_task_process()` (`adit/core/utils/task_process.py`) runs each DICOM task in its own child process and waits for its result, so that a hanging transfer can be killed on timeout or cancel. The worker has threads and therefore never forks itself: it starts a fork server (Python's `forkserver` start method) with its first DICOM task, which loads Django once (`adit/core/forkserver_preload.py`) and then forks one child per task.
+
+- A child inherits nothing from the worker. It gets the model label and the ID of the task, opens its own database connection, and sets up OpenTelemetry itself. Logging is already configured by the preload, the child only adds the OpenTelemetry handler. The result or the exception goes back to the worker pickled, so an exception with its own `__init__` signature needs a `__reduce__` (see `IncompleteFetchError`).
+- Code imported by the preload module must not open a database connection or start a thread, as all children would inherit it. This also applies to the logging handlers in the settings.
+- A killed child can't clean up. Its temporary files are therefore in a folder that the worker creates for each task and removes when the child is gone.
+- When the worker dies, even by SIGKILL, its children end themselves and remove their folder, and the fork server follows. This doesn't work when the whole container is killed, so some images may stay in the stopped container.
+- A finished child gets up to 3 seconds to send its last telemetry (`EXIT_TIMEOUT`).
+- In tests, a mock or a changed setting does not reach the child. `ExampleProcessor` (`adit/core/tests/example_app/processors.py`) is controlled through the task in the database instead.
 
 #### Task recovery
 
@@ -48,7 +59,7 @@ ADIT uses [Orthanc](https://www.orthanc-server.com/index.php) (open-source DICOM
 
 ## Frontend Architecture
 
-Server-side rendered with Django templates and HTMX for dynamic interactions. Uses Bootstrap 5 for styling and Alpine.js for interactive components.
+Server-side rendered with Django templates, [Cotton](https://django-cotton.com) components (`templates/cotton/` of an app or of adit-radis-shared) and HTMX for dynamic interactions. Uses Bootstrap 5 for styling and Alpine.js for interactive components.
 
 **ADIT Client**: Python package (`adit-client`) for programmatic API access, supporting automated DICOM operations and returning pydicom datasets.
 
@@ -60,9 +71,11 @@ ADIT runs as multiple Docker containers that work together. In development, you 
 
 The Compose project is named `adit_dev` in development and `adit_prod` in production, so the containers are called `adit_dev-<service>-1` (`adit_prod-<service>-1`). A linked git worktree runs as its own project, `adit_wt<N>_<name>`, on shifted host ports (see "Git Worktrees" in `AGENTS.md`). All app services share one image and are configured by `docker-compose.base.yml` plus `docker-compose.dev.yml` or `docker-compose.prod.yml`.
 
-**Web Container (`adit_dev-web-1`)**: Runs Django application serving web UI and REST API. Ports: 8000 (dev), 80/443 (prod with SSL). Handles authentication, serves static files, enqueues tasks, and manages database connections. In development its startup command also runs migrations, creates the superuser and example data, and populates the Orthanc servers.
+**Web Container (`adit_dev-web-1`)**: Runs Django application serving web UI and REST API. Port 8000, published on the host only in development. Handles authentication, serves static files, enqueues tasks, and manages database connections. Can run with several replicas in production (`WEB_REPLICAS`).
 
-**Init Container (`adit_prod-init-1`)**: Production-only one-shot service that runs `migrate`, `collectstatic`, `create_superuser`, and `retry_stalled_jobs` exactly once before the (possibly replicated) web containers start. In development it is disabled via `profiles: [never]`.
+**Proxy Container (`adit_prod-proxy-1`)**: Production-only [Caddy](https://caddyserver.com/) server on ports 80/443 that terminates TLS and distributes the requests to the web replicas (see `caddy/Caddyfile`).
+
+**Init Container (`adit_dev-init-1`)**: One-shot service that waits until PostgreSQL is healthy and then runs `migrate`, `create_superuser` and `retry_stalled_jobs`, in production also `collectstatic`. In development it also creates example data and populates the Orthanc servers. The web, worker and receiver containers start after it succeeded.
 
 **PostgreSQL Container (`adit_dev-postgres-1`)**: PostgreSQL 17 database storing all data (users, jobs, tasks, logs, Procrastinate queue). Port 5432. Uses Docker volumes for persistence.
 

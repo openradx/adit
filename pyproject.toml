@@ -17,9 +17,8 @@ dependencies = [
     "daphne>=4.1.2",
     "dcm2niix>=1.0.20250506",
     "dicognito>=0.17.0",
-    "dicomweb-client>=0.60.0",
+    "dicomweb-client>=0.61.0",
     "Django>=6.1",
-    "django-block-fragments>=0.1.1",
     "django-codemirror>=1.0.1",
     "django-cotton>=1.6.0",
     "django-crispy-forms>=2.3",
@@ -32,14 +31,13 @@ dependencies = [
     "django-registration-redux>=2.13",
     "django-revproxy>=0.13.0",
     "django-tables2>=2.7.5",
-    "djangorestframework>=3.15.2",
+    "djangorestframework>=3.18.0",
     "environs[django]>=14.1.1",
     "humanize>=4.12.1",
     "janus>=2.0.0",
     "Markdown>=3.7",
     "openpyxl>=3.1.5",
     "pandas>=2.2.3",
-    "pebble>=5.1.0",
     "procrastinate[django]>=3.0.2",
     "psycopg[binary]>=3.2.5",
     "pyarrow>=19.0.1",
@@ -49,7 +47,6 @@ dependencies = [
     "stamina>=25.1.0",
     "stream-zip>=0.0.83",
     "Twisted[tls,http2]>=24.11.0",
-    "wait-for-it>=2.3.0",
     "watchfiles>=1.0.4",
     "whitenoise>=6.9.0",
 ]
@@ -107,7 +104,7 @@ constraint-dependencies = ["autobahn<25.11.1"]
 
 [tool.uv.sources]
 adit-client = { path = "./adit-client", editable = true }
-adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.29.0" }
+adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.32.1" }
 
 [tool.pyright]
 ignore = ["**/migrations", "**/*.ipynb"]
@@ -130,7 +127,6 @@ filterwarnings = [
     # We already fixed this, so we only need to remove this ignore with next major version of factory boy
     "ignore:.*Factory._after_postgeneration will stop saving the instance:DeprecationWarning",
     "ignore:'cgi' is deprecated:DeprecationWarning",
-    'ignore:.*use of fork\(\) may lead to deadlocks.*:DeprecationWarning',
     'ignore:.*Use timezone-aware objects to represent datetimes in UTC.*:DeprecationWarning',
     'ignore:.*get_frame_offsets is deprecated and will be removed in v4.0.*:DeprecationWarning',
     # txaio, which Daphne uses for WebSockets, keeps this call until Python 3.16 removes it

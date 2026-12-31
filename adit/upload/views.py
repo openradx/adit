@@ -85,12 +85,12 @@ class UploadCreateView(
         )
         if form.is_valid():
             return trigger_client_event(
-                render(request, "upload/upload_job_form_swappable.html", {"form": form}),
+                render(request, "upload/_upload_job_form.html", {"form": form}),
                 "chooseFolder",
             )
 
         else:
-            return render(request, "upload/upload_job_form_swappable.html", {"form": form})
+            return render(request, "upload/_upload_job_form.html", {"form": form})
 
 
 @login_required

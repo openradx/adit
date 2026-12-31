@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import tempfile
 import threading
 from io import BytesIO
 from typing import cast
@@ -320,7 +321,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -333,6 +334,28 @@ class TestProcessSingleFetch:
 
         filenames = [r[0] for r in results]
         assert filenames == ["scan.json", "scan.nii.gz", "scan.bval", "scan.bvec"]
+
+    @pytest.mark.asyncio
+    async def test_uses_temp_folder_that_is_removed_on_startup(self, tmp_path, monkeypatch):
+        """docker-compose.prod.yml removes /tmp/adit_web_* before the web service starts."""
+        used_folders = []
+
+        def convert(input_dir, output_dir):
+            used_folders.append(input_dir)
+
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        monkeypatch.setattr(
+            wadors_utils, "DicomToNiftiConverter", lambda: MagicMock(convert=convert)
+        )
+        monkeypatch.setattr(wadors_utils, "write_dataset", lambda ds, path: None)
+
+        async for _ in wadors_utils._process_single_fetch([Dataset()]):
+            pass
+
+        assert len(used_folders) == 1
+        assert used_folders[0].parent == tmp_path
+        assert used_folders[0].name.startswith("adit_web_")
+        assert not used_folders[0].exists()
 
     @pytest.mark.asyncio
     async def test_handles_nii_without_gz(self, tmp_path, monkeypatch):
@@ -350,7 +373,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -376,7 +399,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -404,7 +427,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -430,7 +453,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -452,7 +475,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -479,7 +502,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)

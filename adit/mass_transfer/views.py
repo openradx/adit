@@ -1,17 +1,22 @@
-import csv
 from typing import Any, cast
 
 from adit_radis_shared.common.mixins import PageSizeSelectMixin, RelatedFilterMixin
 from adit_radis_shared.common.views import BaseUpdatePreferencesView
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import QuerySet
-from django.http import HttpResponse
-from django.shortcuts import get_object_or_404
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.views import View
 from django_tables2 import SingleTableMixin
 
+from adit.core.utils.excel_export import (
+    MAX_ROWS,
+    ExcelExport,
+    TooManyRowsError,
+    create_excel_response,
+)
 from adit.core.views import (
     DicomJobCancelView,
     DicomJobCreateView,
@@ -101,8 +106,8 @@ class MassTransferJobDetailView(MassTransferLockedMixin, DicomJobDetailView):
     template_name = "mass_transfer/mass_transfer_job_detail.html"
 
 
-class MassTransferJobCsvExportView(LoginRequiredMixin, MassTransferLockedMixin, View):
-    """Streams a full CSV export of all volumes for a mass transfer job."""
+class MassTransferJobExcelExportView(LoginRequiredMixin, MassTransferLockedMixin, View):
+    """Exports all volumes of a mass transfer job as Excel file."""
 
     COLUMNS = [
         "partition_key",
@@ -132,17 +137,17 @@ class MassTransferJobCsvExportView(LoginRequiredMixin, MassTransferLockedMixin, 
 
         volumes = MassTransferVolume.objects.filter(job=job).values_list(*self.COLUMNS)
 
-        response = HttpResponse(content_type="text/csv")
-        response["Content-Disposition"] = f'attachment; filename="mass_transfer_job_{job.pk}.csv"'
+        # MASS_TRANSFER_MAX_SERIES_PER_JOB doesn't apply to jobs that are older than this limit
+        if volumes.count() >= MAX_ROWS:
+            messages.error(request, f"The volumes can't be exported. {TooManyRowsError()}")
+            return redirect(job)
 
-        writer = csv.writer(response)
+        export = ExcelExport()
+        export.add_sheet("Volumes", self.COLUMNS, volumes.iterator())
         if job.pseudonym_salt:
-            response.write(f"# Pseudonym salt: {job.pseudonym_salt}\n")
-        writer.writerow(self.COLUMNS)
-        for row in volumes.iterator():
-            writer.writerow(row)
+            export.add_sheet("Pseudonym salt", ["pseudonym_salt"], [[job.pseudonym_salt]])
 
-        return response
+        return create_excel_response(export, f"mass_transfer_job_{job.pk}.xlsx")
 
 
 class MassTransferJobDeleteView(MassTransferLockedMixin, DicomJobDeleteView):

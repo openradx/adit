@@ -63,7 +63,7 @@ Version floors are from `pyproject.toml`; the exact resolved version is in `uv.l
 - **Async**: Channels 4.2+ (locked 4.3), Daphne 4.1+ (locked 4.2) (ASGI/WebSockets)
 - **Task Queue**: Procrastinate 3.0+ (locked 3.9) (PostgreSQL-backed)
 - **Frontend**: Django templates, Cotton components, HTMX, Alpine.js, Bootstrap 5
-- **API**: Django REST Framework 3.15+ (locked 3.18)
+- **API**: Django REST Framework 3.18+ (locked 3.18)
 
 ### Django Apps
 
@@ -84,6 +84,7 @@ Transfer operations follow a Job -> Task pattern:
 - Tasks define: source server, destination node, study selection, pseudonymization options
 - Status flow: `PENDING` -> `IN_PROGRESS` -> `SUCCESS`/`WARNING`/`FAILURE`
 - Background workers (Procrastinate) poll and process tasks from three queues: `default`, `dicom` and `mass_transfer`
+- Each DICOM task runs in its own child process (`adit/core/utils/task_process.py`), killed on timeout or cancel. A fork server with Django preloaded (`adit/core/forkserver_preload.py`) forks it, not the worker, so the child inherits nothing from the worker: mocks and changed settings don't reach it in tests, and preloaded code must not open a database connection or start a thread
 - Retries are two-level: Stamina retries each network call (`adit/core/utils/retry_config.py`, 5-10 attempts with exponential backoff, off via `ENABLE_STAMINA_RETRY=false`); Procrastinate retries the whole task on `RetriableDicomError` (`DICOM_TASK_MAX_ATTEMPTS=3`, linear wait 120 s + 120 s per retry, `adit/settings/base.py`)
 
 ### Job and Task Statuses
@@ -152,8 +153,9 @@ Data modification pattern: download to temp folder -> transform (pseudonymize) -
 
 ### Docker Services
 
-- **init**: One-shot bootstrap in production: `migrate`, `collectstatic`, `create_superuser`, `retry_stalled_jobs`, then an `ok_server` the web replicas wait for. In dev it is behind `profiles: [never]`; the web container runs the bootstrap itself
-- **web**: Main application. Dev: Django dev server on `WEB_DEV_PORT` (8000), boots with `migrate`, superuser/example users/groups/data, `populate_orthancs`, `retry_stalled_jobs`. Prod: Daphne on 80/443, `WEB_REPLICAS` replicas
+- **init**: One-shot bootstrap after `postgres` is healthy: `migrate`, `create_superuser`, `retry_stalled_jobs`, in prod also `collectstatic`, in dev also example users/groups/data and `populate_orthancs`. The other app services wait until it succeeded (`depends_on`)
+- **web**: Main application. Dev: Django dev server on `WEB_DEV_PORT` (8000). Prod: Daphne on 8000 (not published), `WEB_REPLICAS` replicas
+- **proxy**: Only in prod: Caddy on 80/443, terminates TLS and balances the web replicas (`caddy/Caddyfile`)
 - **default_worker**: General background task processor (Procrastinate queue: `default`); each worker runs `sweep_stale_tasks` before `bg_worker`
 - **dicom_worker**: DICOM-specific task processor (Procrastinate queue: `dicom`); each worker runs `sweep_stale_tasks` before `bg_worker`
 - **mass_transfer_worker**: Mass transfer task processor (Procrastinate queue: `mass_transfer`); each worker runs `sweep_stale_tasks` before `bg_worker`
@@ -165,7 +167,7 @@ Data modification pattern: download to temp folder -> transform (pseudonymize) -
 ## Environment Variables
 
 Key variables in `.env` (see `example.env`, the source of truth for meaning). Values must not be
-quoted: the file is passed to the containers as is, and `docker stack deploy` keeps the quotes.
+quoted: the file is passed to the containers as is, including the quotes.
 
 - `ENVIRONMENT`: `development` or `production`
 - `DJANGO_SECRET_KEY`: Cryptographic signing key
@@ -176,11 +178,10 @@ quoted: the file is passed to the containers as is, and `docker stack deploy` ke
 - `DJANGO_SERVER_EMAIL`, `DJANGO_EMAIL_URL`, `DJANGO_ADMIN_EMAIL`, `DJANGO_ADMIN_FULL_NAME`, `SUPPORT_EMAIL`: Sender, SMTP URL (production only; dev logs mails to the console), error/approval recipient, support contact
 - `SUPERUSER_USERNAME`, `SUPERUSER_EMAIL`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN`: Superuser created by `create_superuser`
 - `BACKUP_DIR`, `BACKUP_ENABLED`, `BACKUP_CRON`: Backup folder, on/off and schedule of the `backup_db` periodic task (default `0 3 * * *`)
-- `WAIT_POSTGRES_TIMEOUT`: Seconds containers wait for Postgres at startup (default 180)
 - `WEB_REPLICAS`, `DICOM_WORKER_REPLICAS`, `MASS_TRANSFER_WORKER_REPLICAS`: Service scaling (production)
-- `ADIT_IMAGE`, `STACK_NAME`: Image for the app services and Swarm stack name (default `adit_dev` / `adit_prod`; also derives session/CSRF cookie names)
+- `ADIT_IMAGE`, `STACK_NAME`: Image for the app services and Compose project name (default `adit_dev` / `adit_prod`; also derives session/CSRF cookie names)
 - `WEB_DEV_PORT`, `POSTGRES_DEV_PORT`, `REMOTE_DEBUGGING_PORT`, `RECEIVER_DEV_PORT`, `ORTHANC1_DEV_PORT`, `ORTHANC2_DEV_PORT`: Host ports of the development stack (a git worktree shifts them, see "Git Worktrees")
-- `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP HTTP endpoint for OpenTelemetry
+- `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP/HTTP endpoint for OpenTelemetry (telemetry is off when not set)
 - `TIME_ZONE`: Server timezone (default `UTC`)
 - `CALLING_AE_TITLE`: ADIT's DICOM Application Entity title (required; `example.env` uses `ADIT1DEV`)
 - `RECEIVER_AE_TITLE`: C-STORE receiver AE title (required; `example.env` uses `ADIT1DEV`)
@@ -192,6 +193,7 @@ quoted: the file is passed to the containers as is, and `docker stack deploy` ke
 - `C_MOVE_REFETCH_ATTEMPTS`: Rounds in which images still missing after a C-MOVE download are requested again with one IMAGE-level C-MOVE each, or one SERIES-level C-MOVE per series with missing images for a server without `image_level_find_support` (default 2, 0 disables it)
 - `C_MOVE_REFETCH_MAX_MISSING_PERCENT`: When more than this percentage of the images is missing (default 50), there is no re-fetch and the download fails with `RetriableDicomError`, also with `C_MOVE_FAIL_ON_INCOMPLETE=false`
 - `C_MOVE_FAIL_ON_INCOMPLETE`: Whether a C-MOVE download with images still missing after the re-fetch raises `IncompleteFetchError`, a `RetriableDicomError` (default `true`), or only logs a warning
+- `MASS_TRANSFER_MAX_SERIES_PER_JOB`: Series one mass transfer job can transfer (default `500000`, at most `1000000`, so that they fit on one Excel sheet). A partition that would exceed it fails before it transfers anything
 - `RECEIVER_SPOOL_TTL`, `RECEIVER_SPOOL_MAX_SIZE`: How long (default 600 s) and up to which total size (default 2048 MB) the receiver keeps C-MOVE images no worker took, for the next worker that subscribes to their study (0 for either disables it; lost when the receiver restarts)
 
 ## Git Worktrees
@@ -225,6 +227,44 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - Non-string fields: use both `blank=True` and `null=True`
 - String fields with no initial value: use `default=""`
 
+### Templates and Cotton Components
+
+For each piece of markup, the first line that fits decides:
+
+1. **Page skeleton**: `{% extends %}` and `{% block %}`
+2. **Rendered from Python** (HTMX or WebSocket response, crispy layout, mail): a template named
+   `_name.html`, which pages show with `{% include %}`. It may use components, but is never a
+   component itself: rendered directly, the defaults in `<c-vars>` replace the values from the context
+3. **Takes parameters or is used more than once**: a [Cotton](https://django-cotton.com) component,
+   never `{% include ... with ... %}`
+4. **Splits up one page or layout**: `{% include %}`
+
+Template tags return values, not markup. The exception is `bootstrap_icon`.
+
+Before writing markup, look for a component:
+
+- **adit-radis-shared** (`common/templates/cotton/`): `page-heading`, `table-heading`, `pagination`,
+  `detail-row`, `action-button` (POST button with an optional confirmation), `dialog`, `help-button`,
+  `job-table`, `job-actions`, `task-actions`. What RADIS needs, too, belongs there
+- **ADIT** (`templates/cotton/` of an app): `message-modal`, `transfer-task-details`,
+  `dicom-server-infos`, `dicom-patient-infos`, `dicom-study-infos`, `dicom-studies-table`,
+  `dicom-series-table`
+
+When writing one:
+
+- Declare every attribute and named slot that the component reads, with a default:
+  `<c-vars title="" :job="None" :class="None" />` (djlint rejects `class=""`). An undeclared one falls
+  back to a page variable of the same name
+- Read only what context processors provide (`request`, `user`, `csrf_token`) from the page, pass
+  everything else as an attribute
+- Use slots, not `{% block %}`: a page can't override a block of a component
+- Pass text whose line breaks are shown (`pre-line`) as an attribute (`:text="task.log"`), as a slot
+  also contains the line breaks of the template
+- Never put a value into inline JavaScript, but into a data attribute (see `action_button.html` in
+  adit-radis-shared)
+- Test it with the `render` fixture in `adit/core/tests/test_components.py`: `from_string()` alone
+  does not compile the Cotton syntax
+
 ## Key Dependencies
 
 - **adit-radis-shared**: Shared infrastructure (accounts, token auth, CLI commands, UI components)
@@ -242,6 +282,24 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - **Test locations**: `adit/*/tests/`, `adit-client/**/tests/`
 - **Factories**: factory-boy for test data generation
 - **Helpers**: `adit/core/utils/testing_helpers.py` for DICOM test utilities
+
+## Pull Requests
+
+- Before opening a pull request with a larger change, run a structured code review of the whole
+  diff (in Claude Code: `/code-review`). Larger means anything that changes behaviour beyond a
+  few obvious lines. In doubt, review.
+- Add a security review (`/security-review`), whatever the size, if the change touches
+  authentication or tokens, access to DICOM servers (`DicomNodeGroupAccess`), pseudonymization,
+  the DICOMweb API, uploads, the receiver or secrets, or adds a third-party component.
+- Fix what the reviews find, or say why not. Minor findings count too if the fix is cheap.
+- Every commit after the review is reviewed too, also before the pull request is open, but only
+  for what it changed. Run `/code-review <first>^..<last>` if it changes behaviour beyond a few
+  obvious lines, or a prompt or an instruction for agents beyond a typo. Otherwise read the diff;
+  in doubt, run the review. For a merge with conflicts, review the output of
+  `git show --remerge-diff <merge>`. If a commit touches what the security review is for, also run
+  `/security-review`, which always reads the whole branch as committed. Do this unasked, before
+  you report the work as done, and say which you did.
+- The description says what each review found, what was done about it, and what was not tested.
 
 ## API Examples
 
@@ -271,11 +329,16 @@ nifti_files = client.retrieve_nifti_series("PACS1", study_uid="1.2.3", series_ui
 
 ## Troubleshooting
 
-Plain `docker compose` does not find the project; it needs the compose files and project name
-the CLI uses (prod: `docker-compose.prod.yml`, `-p adit_prod`; `STACK_NAME` overrides the name):
+Plain `docker compose` does not find the project; it needs the compose files and project name the
+CLI uses (prod: `docker-compose.prod.yml`, `-p adit_prod`). If `.env` sets `STACK_NAME`, as in
+every worktree, put that name after `-p` instead, or you reach the main checkout's stack. Define
+the function in the same shell call as the command that uses it:
 
 ```bash
-COMPOSE="docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p adit_dev"
+# The compose files require PROJECT_VERSION, any value will do
+compose() {
+  PROJECT_VERSION=dev docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p adit_dev "$@"
+}
 ```
 
 ### DICOM Connectivity Issues
@@ -286,15 +349,15 @@ COMPOSE="docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p 
 
 ### Worker Not Processing Tasks
 
-- Check worker logs: `$COMPOSE logs dicom_worker`
-- Verify the workers are running: `$COMPOSE ps`
+- Check worker logs: `compose logs dicom_worker`
+- Verify the workers are running: `compose ps`
 - Check PostgreSQL connection in worker container
 
 ### C-STORE Failures
 
-- Ensure receiver container is running: `$COMPOSE ps receiver`
+- Ensure receiver container is running: `compose ps receiver`
 - Verify `RECEIVER_AE_TITLE` matches PACS configuration
-- Check receiver logs: `$COMPOSE logs receiver`
+- Check receiver logs: `compose logs receiver`
 
 ### WebSocket Updates Not Working
 

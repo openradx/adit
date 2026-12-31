@@ -32,7 +32,9 @@ class DicomDownloader:
     def __init__(self, server_id: str):
         self.server_id = server_id
         self.manipulator = DicomManipulator()
-        self.queue = asyncio.Queue[Dataset | None](maxsize=1000)
+        # Must be unbounded, as put_nowait would drop images when the queue is full
+        self.queue = asyncio.Queue[Dataset | None]()
+        self._stopped = threading.Event()
         self._first_put_lock = threading.Lock()
         self._has_put_once = False
         self._producer_checked_event = asyncio.Event()
@@ -44,6 +46,14 @@ class DicomDownloader:
         task = asyncio.create_task(coro)
         self._tasks.append(task)
         return task
+
+    def _discard_images(self) -> None:
+        """Frees the queued images and ignores further ones, as nobody reads them anymore."""
+        self._stopped.set()
+        while not self.queue.empty():
+            self.queue.get_nowait()
+        # The thread that creates the ZIP may still wait for the next image
+        self.queue.put_nowait(None)
 
     async def _cancel_pending_tasks(self) -> None:
         if not self._tasks:
@@ -84,7 +94,12 @@ class DicomDownloader:
 
         # Set by either the first callback of fetch_study
         # Or the sentinel which will happen if fetch_study raises early
-        await self._producer_checked_event.wait()
+        try:
+            await self._producer_checked_event.wait()
+        except asyncio.CancelledError:
+            # The client disconnected before the first image arrived
+            self._discard_images()
+            raise
 
         # Check if fetch_study raised early: re-raise the error
         # Otherwise, signal the consumer to begin streaming
@@ -133,6 +148,11 @@ class DicomDownloader:
         """Fetches Datasets of a study and puts them into the async queue"""
 
         def callback(ds: Dataset) -> None:
+            # Cancelling the tasks does not stop this thread. An exception would not help, as it
+            # aborts a C-GET, which is then retried.
+            if self._stopped.is_set():
+                return
+
             modifier(ds)
             # Schedules a task on the event loop that puts the dataset into the async queue
             loop.call_soon_threadsafe(self.queue.put_nowait, ds)
@@ -222,6 +242,7 @@ class DicomDownloader:
             async for zipped_file in async_stream_zip(generate_files_to_add_in_zip(executor)):
                 yield zipped_file
         finally:
+            self._discard_images()
             # Always shutdown the thread pool executor
             executor.shutdown(wait=True)
             # Cancels all producer tasks

@@ -185,8 +185,17 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def check_permission(self) -> str | None:
-        if not self.user:
+        # The connection can outlive a change of the user, their group or their permissions
+        user = User.objects.filter(pk=self.user.pk, is_active=True).first()
+        if not user:
             return render_error_message("Access denied. You must be logged in.")
+        self.user = user
+
+        # ActiveGroupMiddleware corrects the active group, but only on the next HTTP request
+        if user.active_group and not user.groups.filter(pk=user.active_group.pk).exists():
+            return render_error_message(
+                "Access denied. You are no longer in your active group. Please reload the page."
+            )
 
         if not self.user.has_perm("selective_transfer.add_selectivetransferjob"):
             return render_error_message("Access denied. You don't have the proper permission.")

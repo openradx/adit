@@ -18,6 +18,10 @@ STORAGES["staticfiles"] = {  # noqa: F405
 
 SECURE_SSL_REDIRECT = env.bool("DJANGO_SECURE_SSL_REDIRECT", default=True)
 
+# TLS is terminated by the proxy service. It always sets this header itself, so clients
+# can't spoof it.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
 email_config = env.dj_email_url("DJANGO_EMAIL_URL")
 MAILERS = {
     "default": {

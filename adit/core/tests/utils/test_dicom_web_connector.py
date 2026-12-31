@@ -17,14 +17,17 @@ exception directly.
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 import stamina
 from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian
 from requests import HTTPError
 
 from adit.core.errors import DicomError, RetriableDicomError
 from adit.core.models import DicomServer
 from adit.core.utils.dicom_dataset import QueryDataset
-from adit.core.utils.dicom_web_connector import DicomWebConnector
+from adit.core.utils.dicom_web_connector import STORE_TIMEOUT, DicomWebConnector
 
 PATCH_TARGET = "adit.core.utils.dicom_web_connector.DICOMwebClient"
 
@@ -177,9 +180,7 @@ class TestSendQidoRs:
         fake_client = MagicMock()
         fake_client.search_for_series.return_value = []
         with patch_client(fake_client):
-            query = QueryDataset.create(
-                QueryRetrieveLevel="SERIES", StudyInstanceUID="1.2.3"
-            )
+            query = QueryDataset.create(QueryRetrieveLevel="SERIES", StudyInstanceUID="1.2.3")
             connector.send_qido_rs(query)
 
         # StudyInstanceUID is popped from filters and passed as the first arg.
@@ -255,9 +256,7 @@ class TestSendWadoRs:
         fake_client = MagicMock()
         fake_client.iter_study.return_value = iter([ds])
         with patch_client(fake_client):
-            query = QueryDataset.create(
-                QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3"
-            )
+            query = QueryDataset.create(QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3")
             results = list(connector.send_wado_rs(query))
 
         assert results == [ds]
@@ -294,9 +293,7 @@ class TestSendWadoRs:
             results = list(connector.send_wado_rs(query))
 
         assert results == [ds]
-        fake_client.retrieve_instance.assert_called_once_with(
-            "1.2.3", "1.2.3.4", "1.2.3.4.5"
-        )
+        fake_client.retrieve_instance.assert_called_once_with("1.2.3", "1.2.3.4", "1.2.3.4.5")
 
     def test_missing_query_retrieve_level_raises(self):
         connector = DicomWebConnector(make_server())
@@ -310,9 +307,7 @@ class TestSendWadoRs:
             with pytest.raises(DicomError, match="WADO-RS is not supported"):
                 list(
                     connector.send_wado_rs(
-                        QueryDataset.create(
-                            QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3"
-                        )
+                        QueryDataset.create(QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3")
                     )
                 )
 
@@ -334,9 +329,7 @@ class TestSendWadoRs:
             with pytest.raises(DicomError, match="Missing SeriesInstanceUID"):
                 list(
                     connector.send_wado_rs(
-                        QueryDataset.create(
-                            QueryRetrieveLevel="SERIES", StudyInstanceUID="1.2.3"
-                        )
+                        QueryDataset.create(QueryRetrieveLevel="SERIES", StudyInstanceUID="1.2.3")
                     )
                 )
 
@@ -359,9 +352,7 @@ class TestSendWadoRs:
         fake_client = MagicMock()
         fake_client.iter_study.side_effect = http_error(503)
         with patch_client(fake_client):
-            query = QueryDataset.create(
-                QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3"
-            )
+            query = QueryDataset.create(QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3")
             with pytest.raises(RetriableDicomError) as exc_info:
                 list(connector.send_wado_rs(query))
 
@@ -372,9 +363,7 @@ class TestSendWadoRs:
         fake_client = MagicMock()
         fake_client.iter_study.side_effect = http_error(404)
         with patch_client(fake_client):
-            query = QueryDataset.create(
-                QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3"
-            )
+            query = QueryDataset.create(QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3")
             with pytest.raises(HTTPError) as exc_info:
                 list(connector.send_wado_rs(query))
 
@@ -444,6 +433,50 @@ class TestSendStowRs:
 
         # Still attempted exactly once (stamina disabled, no inner retry).
         assert fake_client.store_instances.call_count == 1
+
+    @pytest.mark.parametrize("error", [requests.ConnectionError(), requests.ReadTimeout()])
+    def test_connection_failure_is_not_retried_with_empty_body(self, error: Exception):
+        """DICOMwebClient must not retry on its own as it then sends an empty body."""
+        connector = DicomWebConnector(make_server())
+        ds = make_dataset("1.1")
+        ds.file_meta = FileMetaDataset()
+        ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds.EncapsulatedDocument = b"x" * 2_000_000  # larger than the chunk size of DICOMwebClient
+        body_sizes: list[int] = []
+        timeouts: list[tuple[float, float]] = []
+
+        def post(url, data, timeout, **kwargs):
+            body_sizes.append(sum(len(chunk) for chunk in data))
+            timeouts.append(timeout)
+            raise error
+
+        with patch("requests.Session.post", side_effect=post):
+            with pytest.raises(RetriableDicomError, match="STOW-RS of SOP instance 1.1"):
+                connector.send_stow_rs([ds])
+
+        assert len(body_sizes) == 1
+        assert body_sizes[0] > 2_000_000
+        assert timeouts == [STORE_TIMEOUT]
+
+    @pytest.mark.parametrize("error", [requests.ConnectionError(), requests.ReadTimeout()])
+    def test_connection_failure_skips_remaining_images(self, error: Exception):
+        """Otherwise every image runs into the timeout when the PACS is unreachable."""
+        connector = DicomWebConnector(make_server())
+        fake_client = MagicMock()
+        fake_client.store_instances.side_effect = error
+        with patch_client(fake_client):
+            with pytest.raises(RetriableDicomError):
+                connector.send_stow_rs([make_dataset("1.1"), make_dataset("2.2")])
+
+        assert fake_client.store_instances.call_count == 1
+
+    def test_ssl_error_is_not_retriable(self):
+        connector = DicomWebConnector(make_server())
+        fake_client = MagicMock()
+        fake_client.store_instances.side_effect = requests.exceptions.SSLError()
+        with patch_client(fake_client):
+            with pytest.raises(requests.exceptions.SSLError):
+                connector.send_stow_rs([make_dataset("1.1")])
 
     def test_non_retriable_failure_reraised(self):
         """A permanent per-instance failure (400) re-raises the HTTPError."""

@@ -13,6 +13,7 @@ import asyncio
 import errno
 import itertools
 import logging
+import os
 import queue
 import threading
 import time
@@ -22,7 +23,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from os import PathLike
 
-from aiofiles import os as async_os
 from django.conf import settings
 from pydicom import Dataset
 from pynetdicom.events import Event
@@ -1132,7 +1132,8 @@ class DicomOperator:
                 except Exception as err:
                     fetch.receiving_errors.append(err)
                 finally:
-                    await async_os.remove(filename)
+                    # Without an await, which could be cancelled when the fetch ends
+                    os.remove(filename)
 
                 # Subscribed until the fetch ends, as images of the study the PACS still sends
                 # keep the C-MOVE alive (see send_c_move's last_activity)

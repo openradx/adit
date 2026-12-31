@@ -2,23 +2,33 @@
 
 These go beyond "page loads / status == 200" and assert real outcomes:
 permission gating (403), owner-scoped querysets (404 for foreign jobs),
-staff-vs-owner CSV-export scoping, and DB side effects of a create POST.
+staff-vs-owner Excel-export scoping, and DB side effects of a create POST.
 """
 
+import io
 import json
+from datetime import UTC, datetime
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from adit_radis_shared.common.utils.testing_helpers import add_permission, add_user_to_group
+from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
+from openpyxl import Workbook, load_workbook
+from pytest_mock import MockerFixture
 
 from adit.core.factories import DicomFolderFactory, DicomServerFactory
 from adit.core.models import DicomJob
 from adit.core.utils.auth_utils import grant_access
 
 from ..factories import MassTransferJobFactory, MassTransferTaskFactory
-from ..models import MassTransferJob, MassTransferTask, MassTransferVolume
+from ..models import (
+    MassTransferJob,
+    MassTransferSettings,
+    MassTransferTask,
+    MassTransferVolume,
+)
 
 
 @pytest.fixture
@@ -113,33 +123,42 @@ def test_detail_view_staff_can_see_foreign_job(client: Client, settings_no_toolb
     assert response.context["job"].pk == job.pk
 
 
-# --- CSV export staff-vs-owner scoping --------------------------------------
+# --- Excel export ------------------------------------------------------------
+
+
+def _export(client: Client, job: MassTransferJob) -> Workbook:
+    response = client.get(reverse("mass_transfer_job_excel_export", args=[job.pk]))
+    assert response.status_code == 200
+    return load_workbook(io.BytesIO(response.content))
+
+
+def _read_volumes(workbook: Workbook) -> list[dict]:
+    header, *rows = workbook["Volumes"].iter_rows()
+    names = [cell.value for cell in header]
+    return [dict(zip(names, row, strict=True)) for row in rows]
 
 
 @pytest.mark.django_db
-def test_csv_export_owner_gets_own_volumes(client: Client):
+def test_excel_export_owner_gets_own_volumes(client: Client):
     owner = UserFactory.create(is_active=True)
-    job = MassTransferJobFactory.create(owner=owner, pseudonym_salt="abc123")
+    job = MassTransferJobFactory.create(owner=owner, pseudonym_salt="0012345")
     _make_volume(job, patient_id="PID-1", series_instance_uid="9.9.9.1")
     _make_volume(job, patient_id="PID-2", series_instance_uid="9.9.9.2")
+    _make_volume(MassTransferJobFactory.create(owner=owner), patient_id="PID-3")
     client.force_login(owner)
 
-    response = client.get(reverse("mass_transfer_job_csv_export", args=[job.pk]))
+    response = client.get(reverse("mass_transfer_job_excel_export", args=[job.pk]))
+    workbook = load_workbook(io.BytesIO(response.content))
 
-    assert response.status_code == 200
-    assert response["Content-Type"] == "text/csv"
-    assert f'filename="mass_transfer_job_{job.pk}.csv"' in response["Content-Disposition"]
-
-    body = response.content.decode()
-    # Salt is emitted as a leading comment line, then the header, then rows.
-    assert "# Pseudonym salt: abc123" in body
-    assert "patient_id" in body  # header row
-    assert "PID-1" in body
-    assert "PID-2" in body
+    assert response["Content-Type"].endswith("spreadsheetml.sheet")
+    assert f'filename="mass_transfer_job_{job.pk}.xlsx"' in response["Content-Disposition"]
+    assert [volume["patient_id"].value for volume in _read_volumes(workbook)] == ["PID-1", "PID-2"]
+    assert workbook.sheetnames == ["Volumes", "Pseudonym salt"]
+    assert [cell.value for cell in workbook["Pseudonym salt"]["A"]] == ["pseudonym_salt", "0012345"]
 
 
 @pytest.mark.django_db
-def test_csv_export_foreign_job_is_not_found_for_owner(client: Client):
+def test_excel_export_foreign_job_is_not_found_for_owner(client: Client):
     """A non-staff user cannot export another user's job (owner-scoped → 404)."""
     owner = UserFactory.create(is_active=True)
     other = UserFactory.create(is_active=True)
@@ -147,13 +166,13 @@ def test_csv_export_foreign_job_is_not_found_for_owner(client: Client):
     _make_volume(job, patient_id="SECRET")
     client.force_login(other)
 
-    response = client.get(reverse("mass_transfer_job_csv_export", args=[job.pk]))
+    response = client.get(reverse("mass_transfer_job_excel_export", args=[job.pk]))
 
     assert response.status_code == 404
 
 
 @pytest.mark.django_db
-def test_csv_export_staff_can_export_foreign_job(client: Client):
+def test_excel_export_staff_can_export_foreign_job(client: Client):
     """Staff scoping covers all jobs: a staff user can export a job they don't own."""
     owner = UserFactory.create(is_active=True)
     staff = UserFactory.create(is_active=True, is_staff=True)
@@ -161,23 +180,79 @@ def test_csv_export_staff_can_export_foreign_job(client: Client):
     _make_volume(job, patient_id="PID-STAFF", series_instance_uid="7.7.7.1")
     client.force_login(staff)
 
-    response = client.get(reverse("mass_transfer_job_csv_export", args=[job.pk]))
-
-    assert response.status_code == 200
-    assert "PID-STAFF" in response.content.decode()
+    assert _read_volumes(_export(client, job))[0]["patient_id"].value == "PID-STAFF"
 
 
 @pytest.mark.django_db
-def test_csv_export_no_salt_omits_salt_comment(client: Client):
+def test_excel_export_is_locked_for_non_staff(client: Client, settings_no_toolbar):
+    owner = UserFactory.create(is_active=True)
+    job = MassTransferJobFactory.create(owner=owner)
+    _make_volume(job, patient_id="SECRET")
+    MassTransferSettings.objects.update_or_create(defaults={"locked": True})
+    client.force_login(owner)
+
+    response = client.get(reverse("mass_transfer_job_excel_export", args=[job.pk]))
+
+    assert "spreadsheet" not in response["Content-Type"]
+
+
+@pytest.mark.django_db
+def test_excel_export_without_salt_has_no_salt_sheet(client: Client):
     owner = UserFactory.create(is_active=True)
     job = MassTransferJobFactory.create(owner=owner, pseudonymize=False, pseudonym_salt="")
     _make_volume(job)
     client.force_login(owner)
 
-    response = client.get(reverse("mass_transfer_job_csv_export", args=[job.pk]))
+    assert _export(client, job).sheetnames == ["Volumes"]
 
-    assert response.status_code == 200
-    assert "# Pseudonym salt:" not in response.content.decode()
+
+@pytest.mark.django_db
+def test_excel_export_keeps_text_numbers_and_dates(client: Client, settings):
+    settings.TIME_ZONE = "Europe/Berlin"
+    owner = UserFactory.create(is_active=True)
+    job = MassTransferJobFactory.create(owner=owner)
+    texts = {
+        "patient_id": "0012345",
+        "accession_number": "-1",
+        "study_description": "=1+1",
+        "series_description": "CT Thorax\n=1+1",
+        "institution_name": " @SUM(1)",
+    }
+    _make_volume(
+        job,
+        **texts,
+        series_number=-5,
+        number_of_images=300,
+        study_datetime=datetime(2024, 6, 30, 22, 30, tzinfo=UTC),
+    )
+    client.force_login(owner)
+
+    (volume,) = _read_volumes(_export(client, job))
+
+    for column, text in texts.items():
+        assert (volume[column].data_type, volume[column].value) == ("s", text), column
+    assert volume["pseudonym"].value is None
+    assert volume["series_number"].value == -5
+    assert volume["number_of_images"].value == 300
+    assert volume["study_datetime"].is_date
+    assert volume["study_datetime"].value == datetime(2024, 7, 1, 0, 30)
+
+
+@pytest.mark.django_db
+def test_excel_export_with_too_many_volumes_shows_error(client: Client, mocker: MockerFixture):
+    mocker.patch("adit.mass_transfer.views.MAX_ROWS", 2)
+    owner = UserFactory.create(is_active=True)
+    job = MassTransferJobFactory.create(owner=owner)
+    _make_volume(job, series_instance_uid="1")
+    _make_volume(job, series_instance_uid="2")
+    client.force_login(owner)
+
+    response = client.get(reverse("mass_transfer_job_excel_export", args=[job.pk]))
+
+    assert response.status_code == 302
+    assert response["Location"] == job.get_absolute_url()
+    (message,) = get_messages(response.wsgi_request)
+    assert "can't be exported" in str(message)
 
 
 # --- Create POST writes the expected DB objects -----------------------------
@@ -214,8 +289,8 @@ def test_create_post_creates_job_and_tasks(client: Client, settings_no_toolbar):
             "start_date": "2024-01-01",
             "end_date": "2024-01-03",
             "partition_granularity": "daily",
-            "pseudonymize": False,
-            "pseudonym_salt": "",
+            "pseudonymize": True,
+            "pseudonym_salt": "my-salt",
             "filters_json": json.dumps([{"modality": "CT"}]),
         },
     )
@@ -230,7 +305,74 @@ def test_create_post_creates_job_and_tasks(client: Client, settings_no_toolbar):
     assert tasks.count() == 3
     assert {t.source_id for t in tasks} == {source.pk}
     assert {t.destination_id for t in tasks} == {destination.pk}
+    assert job.pseudonymize is True
+    assert job.pseudonym_salt == "my-salt"
     # START_MASS_TRANSFER_UNVERIFIED is True -> job is verified/queued.
+    assert job.status == DicomJob.Status.PENDING
+
+
+def _setup_creator(*, can_transfer_unpseudonymized: bool):
+    user = UserFactory.create(is_active=True)
+    group = GroupFactory.create()
+    add_user_to_group(user, group)
+    add_permission(user, "mass_transfer", "add_masstransferjob")
+    if can_transfer_unpseudonymized:
+        add_permission(user, "mass_transfer", "can_transfer_unpseudonymized")
+
+    source = DicomServerFactory.create()
+    destination = DicomFolderFactory.create()
+    grant_access(group, source, source=True)
+    grant_access(group, destination, destination=True)
+    return user, source, destination
+
+
+def _post_unticked_pseudonymize(client: Client, source, destination):
+    # A browser leaves an unticked checkbox out of the POST data.
+    return client.post(
+        reverse("mass_transfer_job_create"),
+        data={
+            "source": source.pk,
+            "destination": destination.pk,
+            "start_date": "2024-01-01",
+            "end_date": "2024-01-03",
+            "partition_granularity": "daily",
+            "pseudonym_salt": "my-salt",
+            "filters_json": json.dumps([{"modality": "CT"}]),
+        },
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_create_post_unpseudonymized_without_permission_creates_pseudonymized_job(
+    client: Client, settings_no_toolbar
+):
+    """Without `can_transfer_unpseudonymized` an unticked Pseudonymize checkbox
+    must not lead to an unpseudonymized job."""
+    user, source, destination = _setup_creator(can_transfer_unpseudonymized=False)
+    client.force_login(user)
+
+    response = _post_unticked_pseudonymize(client, source, destination)
+
+    assert response.status_code == 302, getattr(response, "context", None)
+    assert not MassTransferJob.objects.filter(pseudonymize=False).exists()
+    job = MassTransferJob.objects.get()
+    assert job.pseudonymize is True
+    assert job.pseudonym_salt == "my-salt"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_create_post_unpseudonymized_with_permission_creates_unpseudonymized_job(
+    client: Client, settings_no_toolbar
+):
+    user, source, destination = _setup_creator(can_transfer_unpseudonymized=True)
+    client.force_login(user)
+
+    response = _post_unticked_pseudonymize(client, source, destination)
+
+    assert response.status_code == 302, getattr(response, "context", None)
+    job = MassTransferJob.objects.get()
+    assert job.pseudonymize is False
+    assert job.pseudonym_salt == ""
     assert job.status == DicomJob.Status.PENDING
 
 

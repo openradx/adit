@@ -243,7 +243,8 @@ async def _process_single_fetch(
     because the series was expected to contain image data (non-image modalities are filtered
     out before this function is called).
     """
-    async with TemporaryDirectory() as temp_dir:
+    # In production the web service removes folders with this prefix on startup
+    async with TemporaryDirectory(prefix="adit_web_") as temp_dir:
         temp_path = Path(temp_dir)
 
         for file_idx, dicom_image in enumerate(dicom_images):
