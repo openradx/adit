@@ -21,8 +21,10 @@ function UploadJobForm(formEl) {
     uploadCompleteTextVisible: false,
 
     initUploadForm: function () {
-      document.body.addEventListener("chooseFolder", () => {
-        this.chooseFolder();
+      document.body.addEventListener("chooseFolder", (event) => {
+        // @ts-ignore
+        const { pseudonym, seed } = event.detail;
+        this.chooseFolder(pseudonym, seed);
       });
       document.body.addEventListener("htmx:afterSwap", (event) => {
         // @ts-ignore
@@ -98,12 +100,12 @@ function UploadJobForm(formEl) {
       this.toggleUploadButtonVisibility();
     },
 
-    chooseFolder: function () {
+    chooseFolder: function (pseudonym, seed) {
       const files = this.getFiles();
-      this.loadFiles(files);
+      this.loadFiles(files, pseudonym, seed);
     },
 
-    loadFiles: async function (files) {
+    loadFiles: async function (files, pseudonym, seed) {
       const destinationSelect = formEl.querySelector('[name="destination"]');
 
       if (!(destinationSelect instanceof HTMLSelectElement)) {
@@ -127,7 +129,7 @@ function UploadJobForm(formEl) {
           const checker = await this.isValidSeries(files);
 
           if (checker) {
-            const anon = await this.createAnonymizer();
+            const anon = this.createAnonymizer(seed);
 
             this.buttonVisible = false;
             this.stopUploadVar = false;
@@ -146,19 +148,10 @@ function UploadJobForm(formEl) {
               const dicomData = dcmjs.data.DicomMessage.readFile(set, {
                 ignoreErrors: true,
               });
-              const pseudonym = formEl.querySelector('[name="pseudonym"]');
-
-              if (!(pseudonym instanceof HTMLInputElement)) {
-                throw new Error(
-                  "pseudonym must be an instance of HTMLInputElement"
-                );
-              }
-              let newPatientID = pseudonym.value;
-
               await anon.anonymize(dicomData);
-              dicomData.upsertTag("00100020", "LO", [newPatientID]); // replace PatientID
+              dicomData.upsertTag("00100020", "LO", [pseudonym]); // replace PatientID
               dicomData.upsertTag("00100010", "PN", [
-                { Alphabetic: newPatientID },
+                { Alphabetic: pseudonym },
               ]); // replace PatientName
               const anonymized_set = await dicomData.write();
 
@@ -244,28 +237,12 @@ function UploadJobForm(formEl) {
       }, 5000);
     },
 
-    createAnonymizer: async () => {
-      const seedElement = document.getElementById("anon-seed-json");
-      if (!seedElement) {
-        throw new Error("anon-seed-json element does not exist");
-      }
-      const seedText = seedElement.textContent;
-      if (!seedText) {
-        throw new Error("anon-seed-json element is empty");
-      }
-      let seed = JSON.parse(seedText);
-      if (seed == null || Object.keys(seed).length === 0) {
+    createAnonymizer: function (seed) {
+      // Without a seed the anonymizer would silently use a random one
+      if (!seed) {
         throw new Error("Anonymizer seed must not be empty");
       }
-      const encoder = new TextEncoder();
-      const seedData = encoder.encode(seed + document.cookie);
-      const hashBuffer = await crypto.subtle.digest("SHA-256", seedData);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const hashHex = hashArray
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-
-      return new Anonymizer({ seed: hashHex });
+      return new Anonymizer({ seed });
     },
 
     traverseDirectory: async function (item, files) {

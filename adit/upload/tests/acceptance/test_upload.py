@@ -2,6 +2,7 @@ import pytest
 from adit_radis_shared.common.utils.testing_helpers import (
     add_user_to_group,
     create_and_login_example_user,
+    login_user,
 )
 from faker import Faker
 from playwright.sync_api import Page, expect
@@ -238,3 +239,42 @@ def test_pseudonym_is_used_as_patientID(live_server: LiveServer, page: Page, pat
 
     assert found_patients_list[0].PatientID == test_pseudonym
     assert found_patients_list[0].NumberOfPatientRelatedStudies == 1
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_same_pseudonymized_values_after_new_login(live_server: LiveServer, page: Page):
+    user = create_and_login_example_user(page, live_server.url)
+    password = "another_secret_secret"
+    user.set_password(password)
+    user.save()
+    group = create_upload_group()
+    add_user_to_group(user, group)
+    dimse_orthancs = setup_dimse_orthancs()
+    grant_access(group, dimse_orthancs[0], destination=True)
+    pseudonym = f"Relogin {fake.uuid4()}"
+    operator = DicomOperator(dimse_orthancs[0])
+
+    page.on("console", lambda msg: print(msg.text))
+
+    uploads: list[list[tuple[str, str]]] = []
+    for _ in range(2):
+        page.context.clear_cookies()
+        login_user(page, live_server.url, user.username, password)
+        page.wait_for_url(lambda url: "/accounts/login" not in url)
+
+        page.goto(live_server.url + "/upload/jobs/new")
+        page.get_by_label("Destination").select_option(label="DICOM Server Orthanc Test Server 1")
+        page.get_by_label("Pseudonym").fill(pseudonym)
+        page.get_by_label("Choose a directory").set_input_files(
+            files=[get_sample_dicoms_folder("1001")]
+        )
+        page.locator("button#uploadButton").click()
+        expect(page.locator("p#uploadCompleteText")).to_contain_text("Upload Successful!")
+
+        studies = operator.find_studies(QueryDataset.create(PatientID=pseudonym))
+        uploads.append(sorted((s.StudyInstanceUID, str(s.StudyDate)) for s in studies))
+
+    assert uploads[0]
+    assert uploads[0] == uploads[1]
