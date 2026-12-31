@@ -131,7 +131,7 @@ Under **Pseudonymization**, **Pseudonymize** is enabled by default. Only users w
 - **New pseudonyms for this job** (default): A patient has the same pseudonym in all studies of the job, but a different one in other jobs.
 - **Same pseudonyms as in one of your previous jobs**: For more data of the same project. The data of both jobs can then be linked.
 - **Pseudonyms from a specific salt**: Pseudonyms are derived from the patient ID and a salt. With the salt of another job, which you find on the page of that job, patients get the same pseudonyms as there. The data of both jobs can then be linked.
-- **Random pseudonym for each study**: Studies of the same patient can't be recognized as belonging together.
+- **Random pseudonym for each study**: Each study gets a pseudonym of its own, even for the same patient. Other data, such as the shifted birth date, can still show that studies belong together, especially within the same partition.
 
 The **Filters (JSON)** field takes a JSON array of filter objects. Each filter object can contain the following keys:
 

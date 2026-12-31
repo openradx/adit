@@ -135,7 +135,8 @@
                                 {% elif radio.data.value == "salt" %}
                                     For the salt of another job. You find it on the page of that job.
                                 {% elif radio.data.value == "random" %}
-                                    Studies of the same patient can't be recognized as belonging together.
+                                    Each study gets a pseudonym of its own, even for the same patient. Other data, such as the
+                                    shifted birth date, can still show that studies belong together.
                                 {% endif %}
                             </div>
                             {# A disabled control is not submitted, so it can't cause an error that nobody sees #}
