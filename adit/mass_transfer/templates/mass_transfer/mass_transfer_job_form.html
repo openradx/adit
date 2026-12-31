@@ -100,6 +100,9 @@
                         <c-form-field :field="form.pseudonymize" x-model="pseudonymize" />
                     </div>
                 </div>
+                <div x-show="pseudonymize">
+                    <c-form-field :field="form.same_pseudonyms_as" x-model="samePseudonymsAs" />
+                </div>
                 <div x-show="showSalt">
                     <c-form-field :field="form.pseudonym_salt" />
                 </div>

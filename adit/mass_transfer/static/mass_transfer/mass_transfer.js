@@ -12,9 +12,13 @@ function massTransferJobForm() {
       /** @type {HTMLInputElement | null} */ (
         document.getElementById("id_pseudonymize")
       )?.checked ?? true,
+    samePseudonymsAs:
+      /** @type {HTMLSelectElement | null} */ (
+        document.getElementById("id_same_pseudonyms_as")
+      )?.value ?? "",
     isDestinationFolder: true,
     get showSalt() {
-      return this.pseudonymize;
+      return this.pseudonymize && !this.samePseudonymsAs;
     },
     initDestination: function (destEl) {
       this._updateIsDestinationFolder(destEl);

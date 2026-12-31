@@ -13,9 +13,10 @@ from adit_radis_shared.common.utils.testing_helpers import (
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
 
-from adit.core.factories import DicomFolderFactory
+from adit.core.factories import DicomFolderFactory, DicomServerFactory
 from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.testing_helpers import setup_dicomweb_orthancs, setup_dimse_orthancs
+from adit.mass_transfer.factories import MassTransferJobFactory
 from adit.mass_transfer.models import MassTransferJob
 from adit.mass_transfer.utils.testing_helpers import create_mass_transfer_group
 
@@ -204,3 +205,40 @@ def test_mass_transfer_to_folder_with_nifti_conversion(
         for nifti_file in nifti_files:
             img = nib.load(nifti_file)
             assert img is not None, f"Invalid NIfTI file: {nifti_file}"
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_job_with_same_pseudonyms_as_previous_job(page: Page, live_server: LiveServer):
+    user = create_and_login_example_user(page, live_server.url)
+    group = create_mass_transfer_group()
+    add_user_to_group(user, group)
+    add_permission(group, MassTransferJob, "can_transfer_unpseudonymized")
+    grant_access(group, DicomServerFactory.create(name="PACS"), source=True)
+    grant_access(group, DicomFolderFactory.create(name="Downloads"), destination=True)
+    previous = MassTransferJobFactory.create(owner=user, pseudonym_salt="old-salt")
+
+    page.goto(live_server.url + "/mass-transfer/jobs/new/")
+    select = page.get_by_label("Same pseudonyms as in")
+    salt = page.get_by_label("Pseudonym salt")
+    expect(salt).to_be_visible()
+    page.get_by_label("Pseudonymize").uncheck()
+    expect(select).to_be_hidden()
+    page.get_by_label("Pseudonymize").check()
+    select.select_option(str(previous.pk))
+    expect(salt).to_be_hidden()
+
+    # The server rejects the date range and shows the form again
+    page.get_by_label("Source").select_option(label="DICOM Server PACS")
+    page.get_by_label("Destination").select_option(label="DICOM Folder Downloads")
+    page.get_by_label("Start date").fill("2024-01-02")
+    page.get_by_label("End date").fill("2024-01-01")
+    page.get_by_text("Create Job").click()
+    expect(page.get_by_text("End date must be on or after the start date.").first).to_be_visible()
+    expect(select).to_have_value(str(previous.pk))
+    expect(salt).to_be_hidden()
+
+    page.get_by_label("End date").fill("2024-01-02")
+    page.get_by_text("Create Job").click()
+    expect(page.get_by_text("old-salt")).to_be_visible()

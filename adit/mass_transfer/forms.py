@@ -5,6 +5,7 @@ from typing import Annotated, Literal, cast
 from adit_radis_shared.accounts.models import User
 from django import forms
 from django.core.exceptions import ValidationError
+from django.utils.timezone import localtime
 from pydantic import BaseModel, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
@@ -89,6 +90,12 @@ FILTERS_JSON_EXAMPLE = json.dumps(
 )
 
 
+class PseudonymJobChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj: MassTransferJob) -> str:
+        created = localtime(obj.created)
+        return f"Job {obj.pk} ({obj.start_date} to {obj.end_date}, created {created:%Y-%m-%d})"
+
+
 class MassTransferJobForm(forms.ModelForm):
     filters_json = forms.CharField(
         label="Filters (JSON)",
@@ -146,8 +153,8 @@ class MassTransferJobForm(forms.ModelForm):
                 "To ensure that patients with the same patient ID receive "
                 "the same pseudonyms, just keep the pre-filled salt. "
                 "If you want to maintain the same pseudonym for the same "
-                "patient ID across different jobs, be sure to reuse the "
-                "same salt from previous jobs (by pasting it here). "
+                "patient ID across different jobs, choose the previous job "
+                "above or paste its salt here. "
                 "However, if you wish to pseudonymize each study "
                 "independently without retaining the association between "
                 "patient IDs and pseudonyms, remove the salt "
@@ -173,6 +180,19 @@ class MassTransferJobForm(forms.ModelForm):
         if not self.initial.get("pseudonym_salt"):
             self.initial["pseudonym_salt"] = secrets.token_hex()
 
+        self.fields["same_pseudonyms_as"] = PseudonymJobChoiceField(
+            queryset=MassTransferJob.objects.filter(owner=self.user, pseudonymize=True)
+            .exclude(pseudonym_salt="")
+            .order_by("-pk"),
+            required=False,
+            label="Same pseudonyms as in",
+            empty_label="No previous job",
+            help_text=(
+                "Choose one of your previous jobs to give its patients the same pseudonyms "
+                "again. The data of both jobs can then be linked, so only do this within the "
+                "same project."
+            ),
+        )
         self.fields["source"] = DicomNodeChoiceField("source", self.user)
         self.fields["destination"] = DicomNodeChoiceField("destination", self.user)
 
@@ -212,8 +232,11 @@ class MassTransferJobForm(forms.ModelForm):
         end_date = cleaned.get("end_date")
         if start_date and end_date and end_date < start_date:
             raise ValidationError("End date must be on or after the start date.")
+        same_pseudonyms_as = cleaned.get("same_pseudonyms_as")
         if not cleaned.get("pseudonymize"):
             cleaned["pseudonym_salt"] = ""
+        elif same_pseudonyms_as:
+            cleaned["pseudonym_salt"] = same_pseudonyms_as.pseudonym_salt
         destination = cleaned.get("destination")
         if destination and destination.node_type == DicomNode.NodeType.SERVER:
             cleaned["convert_to_nifti"] = False

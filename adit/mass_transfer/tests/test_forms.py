@@ -7,6 +7,7 @@ from adit_radis_shared.common.utils.testing_helpers import add_permission, add_u
 from adit.core.factories import DicomFolderFactory, DicomServerFactory
 from adit.core.utils.auth_utils import grant_access
 
+from ..factories import MassTransferJobFactory
 from ..forms import MassTransferJobForm
 from ..models import MassTransferJob
 
@@ -38,6 +39,67 @@ def _make_form(form_env, **overrides):
     }
     data.update(overrides)
     return MassTransferJobForm(data=data, user=form_env["user"])
+
+
+# --- same_pseudonyms_as ---
+
+
+@pytest.mark.django_db
+def test_same_pseudonyms_as_offers_only_own_jobs_with_salt(form_env):
+    user = form_env["user"]
+    older = MassTransferJobFactory.create(owner=user, pseudonym_salt="older-salt")
+    newer = MassTransferJobFactory.create(owner=user, pseudonym_salt="newer-salt")
+    MassTransferJobFactory.create(owner=user, pseudonym_salt="")
+    MassTransferJobFactory.create(owner=user, pseudonymize=False, pseudonym_salt="")
+    MassTransferJobFactory.create(pseudonym_salt="foreign-salt")
+
+    form = MassTransferJobForm(user=user)
+
+    assert list(form.fields["same_pseudonyms_as"].queryset) == [newer, older]  # type: ignore[attr-defined]
+
+
+@pytest.mark.django_db
+def test_same_pseudonyms_as_takes_over_the_salt(form_env):
+    previous = MassTransferJobFactory.create(owner=form_env["user"], pseudonym_salt="old-salt")
+
+    form = _make_form(form_env, same_pseudonyms_as=previous.pk, pseudonym_salt="pre-filled")
+
+    assert form.is_valid(), form.errors
+    assert form.save(commit=False).pseudonym_salt == "old-salt"
+
+
+@pytest.mark.django_db
+def test_without_same_pseudonyms_as_the_entered_salt_is_used(form_env):
+    MassTransferJobFactory.create(owner=form_env["user"], pseudonym_salt="old-salt")
+
+    form = _make_form(form_env, same_pseudonyms_as="", pseudonym_salt="pre-filled")
+
+    assert form.is_valid(), form.errors
+    assert form.save(commit=False).pseudonym_salt == "pre-filled"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("is_staff", [False, True])
+def test_same_pseudonyms_as_rejects_a_foreign_job(form_env, is_staff: bool):
+    form_env["user"].is_staff = is_staff
+    foreign = MassTransferJobFactory.create(pseudonym_salt="foreign-salt")
+
+    form = _make_form(form_env, same_pseudonyms_as=foreign.pk)
+
+    assert not form.is_valid()
+    assert "same_pseudonyms_as" in form.errors
+    assert "foreign-salt" not in form.as_p()
+
+
+@pytest.mark.django_db
+def test_same_pseudonyms_as_is_ignored_when_not_pseudonymizing(form_env):
+    add_permission(form_env["user"], MassTransferJob, "can_transfer_unpseudonymized")
+    previous = MassTransferJobFactory.create(owner=form_env["user"], pseudonym_salt="old-salt")
+
+    form = _make_form(form_env, pseudonymize=False, same_pseudonyms_as=previous.pk)
+
+    assert form.is_valid(), form.errors
+    assert form.save(commit=False).pseudonym_salt == ""
 
 
 # --- can_transfer_unpseudonymized ---
