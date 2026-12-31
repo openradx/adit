@@ -1,4 +1,4 @@
-# <img src="resources/icons/logo.svg" width="40" alt=""> ADIT
+# <img src="resources/icons/logo.svg" width="40" align="texttop" alt=""> ADIT
 
 ## About
 
