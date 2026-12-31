@@ -24,7 +24,7 @@ from pydicom.dataset import FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian
 from requests import HTTPError
 
-from adit.core.errors import DicomError, RetriableDicomError
+from adit.core.errors import DicomError, OperationAbortedError, RetriableDicomError
 from adit.core.models import DicomServer
 from adit.core.utils.dicom_dataset import QueryDataset
 from adit.core.utils.dicom_web_connector import STORE_TIMEOUT, DicomWebConnector
@@ -72,6 +72,10 @@ def make_dataset(sop_instance_uid: str = "1.2.3.4.5.6.7") -> Dataset:
     ds.SOPInstanceUID = sop_instance_uid
     ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.2"  # CT Image Storage
     return ds
+
+
+def study_query() -> QueryDataset:
+    return QueryDataset.create(QueryRetrieveLevel="STUDY", StudyInstanceUID="1.2.3")
 
 
 def patch_client(fake_client: MagicMock):
@@ -514,3 +518,34 @@ class TestErrorMapping:
         with patch_client(fake_client):
             with pytest.raises(HTTPError):
                 connector.send_qido_rs(QueryDataset.create(QueryRetrieveLevel="STUDY"))
+
+
+# ---------------------------------------------------------------------------
+# Abort
+# ---------------------------------------------------------------------------
+
+
+class TestAbort:
+    def test_aborted_connector_creates_no_client(self):
+        connector = DicomWebConnector(make_server())
+        connector.abort()
+
+        with patch(PATCH_TARGET) as client_cls:
+            with pytest.raises(OperationAbortedError):
+                list(connector.send_wado_rs(study_query()))
+
+        client_cls.assert_not_called()
+
+    def test_abort_while_the_client_is_created_sends_no_request(self):
+        connector = DicomWebConnector(make_server())
+        fake_client = MagicMock()
+
+        def create_client(**kwargs):
+            connector.abort()
+            return fake_client
+
+        with patch(PATCH_TARGET, side_effect=create_client):
+            with pytest.raises(OperationAbortedError):
+                list(connector.send_wado_rs(study_query()))
+
+        fake_client.iter_study.assert_not_called()

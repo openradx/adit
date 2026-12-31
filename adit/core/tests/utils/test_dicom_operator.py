@@ -3359,3 +3359,31 @@ def test_abort_ends_the_wait_for_images_of_a_finished_c_move(
     assert elapsed < 10
     assert association_mock.send_c_move.call_count == 1
     assert "were not received" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_abort_ends_the_wait_for_the_subscription(settings: Settings, mocker: MockerFixture):
+    # Arrange: the receiver accepts the connection, but never acknowledges the subscription
+    dicom_operator, association_mock, _, ds = _setup_c_move_operator(settings, mocker, 17932)
+    settings.C_MOVE_SUBSCRIBE_TIMEOUT = 20
+    association_mock.send_c_find.return_value = DicomTestHelper.create_successful_c_find_responses(
+        [{"SOPInstanceUID": ds.SOPInstanceUID}]
+    )
+    abort = threading.Timer(1, dicom_operator.abort)
+    started_at = time.monotonic()
+
+    # Act
+    with socket.create_server(("127.0.0.1", 17932)):
+        abort.start()
+        try:
+            with pytest.raises(OperationAbortedError):
+                dicom_operator.fetch_series(
+                    ds.PatientID, ds.StudyInstanceUID, ds.SeriesInstanceUID, lambda ds: None
+                )
+            elapsed = time.monotonic() - started_at
+        finally:
+            abort.join()
+
+    # Assert
+    assert elapsed < 10
+    association_mock.send_c_move.assert_not_called()

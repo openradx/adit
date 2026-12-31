@@ -804,6 +804,7 @@ class DicomOperator:
     def _wait_for_subscription(self, fetch: _CMoveFetch) -> None:
         deadline = time.monotonic() + settings.C_MOVE_SUBSCRIBE_TIMEOUT
         while not fetch.subscribed.wait(timeout=0.1):
+            self.dimse_connector.raise_if_aborted()
             if fetch.consumer.done() or time.monotonic() > deadline:
                 raise RetriableDicomError("Could not subscribe to the DICOM receiver.")
 

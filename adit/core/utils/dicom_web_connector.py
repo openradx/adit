@@ -50,8 +50,7 @@ def connect_to_server(timeout: float | tuple[float, float] = DEFAULT_TIMEOUT):
 
     def decorator(func):
         def setup_dicomweb_client(self: "DicomWebConnector") -> None:
-            if self.aborted.is_set():
-                raise OperationAbortedError(f"The operation on {self.server.ae_title} was aborted.")
+            self._raise_if_aborted()
 
             logger.debug("Setting up DICOMweb client with url %s", self.server.dicomweb_root_url)
 
@@ -76,6 +75,9 @@ def connect_to_server(timeout: float | tuple[float, float] = DEFAULT_TIMEOUT):
                 headers=headers,
                 timeout=timeout,
             )
+
+            # An abort can't close a session that is only created meanwhile
+            self._raise_if_aborted()
 
         @wraps(func)
         def gen_wrapper(self: "DicomWebConnector", *args, **kwargs):
@@ -118,6 +120,10 @@ class DicomWebConnector:
         self.aborted.set()
         if self.dicomweb_client and self.dicomweb_client._session:
             self.dicomweb_client._session.close()
+
+    def _raise_if_aborted(self) -> None:
+        if self.aborted.is_set():
+            raise OperationAbortedError(f"The operation on {self.server.ae_title} was aborted.")
 
     @retry_dicomweb_search
     @connect_to_server()
