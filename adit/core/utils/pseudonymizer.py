@@ -78,6 +78,11 @@ class BirthDateAnonymizer(ElementAnonymizer):
         if not self._is_birth_date(dataset, data_element):
             return False
 
+        if data_element.keyword == "TextValue":
+            # The format is unknown, but the element must not be empty
+            data_element.value = "REMOVED"
+            return True
+
         offset_range = _MAX_BIRTH_DATE_OFFSET_HOURS - _MIN_BIRTH_DATE_OFFSET_HOURS
         # Old images may have the format YYYY.MM.DD
         birth_date = str(data_element.value).replace(".", "")
@@ -91,7 +96,7 @@ class BirthDateAnonymizer(ElementAnonymizer):
     def _is_birth_date(self, dataset: Dataset, data_element: DataElement) -> bool:
         if data_element.keyword == "PatientBirthDate":
             return True
-        if data_element.keyword not in ("Date", "DateTime"):
+        if data_element.keyword not in ("Date", "DateTime", "TextValue"):
             return False
         # A content item of a structured report can't be removed, as others may refer to it by
         # its position.
@@ -102,6 +107,7 @@ class BirthDateAnonymizer(ElementAnonymizer):
 
     def describe_actions(self) -> Iterator[str]:
         yield "Replace the birth date with a date that precedes the original"
+        yield "Replace a birth date that is stored as text in a structured report"
 
 
 class PrivateBirthDateStripper(ElementAnonymizer):

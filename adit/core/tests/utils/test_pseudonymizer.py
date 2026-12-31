@@ -288,6 +288,20 @@ class TestBirthDate:
         assert abs(_parse(study_date) - _parse(ds.InstanceCreationDate)) <= timedelta(days=1)
         assert abs(_parse(birth_date) - _parse(study_date)) > timedelta(days=1)
 
+    def test_birth_date_as_text_in_structured_report(self, pseudonymizer: Pseudonymizer):
+        ds = create_base_dataset()
+        ds.ContentSequence = [Dataset(), Dataset()]
+        # Subject Birth Date and Comment
+        for item, code in zip(ds.ContentSequence, ["121031", "121106"]):
+            item.ConceptNameCodeSequence = [Dataset()]
+            item.ConceptNameCodeSequence[0].CodeValue = code
+            item.ConceptNameCodeSequence[0].CodingSchemeDesignator = "DCM"
+            item.TextValue = "1980-01-01"
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        assert [item.TextValue for item in ds.ContentSequence] == ["REMOVED", "1980-01-01"]
+
 
 class TestComputePseudonym:
     def test_deterministic_same_seed(self):
