@@ -35,6 +35,7 @@ class DicomDownloader:
         # Must be unbounded, as put_nowait would drop images when the queue is full
         self.queue = asyncio.Queue[Dataset | None]()
         self._stopped = threading.Event()
+        self._operator: DicomOperator | None = None
         self._first_put_lock = threading.Lock()
         self._has_put_once = False
         self._producer_checked_event = asyncio.Event()
@@ -47,9 +48,14 @@ class DicomDownloader:
         self._tasks.append(task)
         return task
 
-    def _discard_images(self) -> None:
-        """Frees the queued images and ignores further ones, as nobody reads them anymore."""
+    def _stop_fetching(self) -> None:
+        """Stops the fetch and frees the queued images, as nobody reads them anymore."""
         self._stopped.set()
+        if self._operator:
+            # Cancelling the tasks doesn't stop the thread that fetches. The abort blocks for a
+            # moment, so it needs a thread, too, but not one of the pool, which other fetches
+            # may fill.
+            threading.Thread(target=self._operator.abort, daemon=True).start()
         while not self.queue.empty():
             self.queue.get_nowait()
         # The thread that creates the ZIP may still wait for the next image
@@ -98,7 +104,7 @@ class DicomDownloader:
             await self._producer_checked_event.wait()
         except asyncio.CancelledError:
             # The client disconnected before the first image arrived
-            self._discard_images()
+            self._stop_fetching()
             raise
 
         # Check if fetch_study raised early: re-raise the error
@@ -148,8 +154,7 @@ class DicomDownloader:
         """Fetches Datasets of a study and puts them into the async queue"""
 
         def callback(ds: Dataset) -> None:
-            # Cancelling the tasks does not stop this thread. An exception would not help, as it
-            # aborts a C-GET, which is then retried.
+            # An image may still arrive while the fetch is aborted
             if self._stopped.is_set():
                 return
 
@@ -172,6 +177,10 @@ class DicomDownloader:
             # If not then we early exit and do not start the download
             server = DicomServer.objects.accessible_by_user(user, "source").get(id=self.server_id)
             operator = DicomOperator(server)
+            self._operator = operator
+            if self._stopped.is_set():
+                # Too late for _stop_fetching to abort the operator
+                return
 
             exclude_modalities = settings.EXCLUDE_MODALITIES
 
@@ -242,7 +251,7 @@ class DicomDownloader:
             async for zipped_file in async_stream_zip(generate_files_to_add_in_zip(executor)):
                 yield zipped_file
         finally:
-            self._discard_images()
+            self._stop_fetching()
             # Always shutdown the thread pool executor
             executor.shutdown(wait=True)
             # Cancels all producer tasks

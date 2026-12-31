@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
 from pathlib import Path
@@ -113,6 +114,9 @@ async def wado_retrieve(
             # When the sentinel was received, the fetch function has already
             # completed and its exception must be propagated, not cancelled.
             if not sentinel_received and not fetch_task.done():
+                # Cancelling the task doesn't stop its thread. The abort blocks for a moment, so
+                # it needs a thread, too, but not one of the pool, which other fetches may fill.
+                threading.Thread(target=operator.abort, daemon=True).start()
                 fetch_task.cancel()
             try:
                 await fetch_task

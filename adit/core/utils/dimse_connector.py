@@ -38,7 +38,12 @@ from pynetdicom.sop_class import (
 )
 from pynetdicom.status import code_to_category
 
-from ..errors import AssociationLostError, DicomError, RetriableDicomError
+from ..errors import (
+    AssociationLostError,
+    DicomError,
+    OperationAbortedError,
+    RetriableDicomError,
+)
 from ..models import DicomServer
 from ..types import DicomLogEntry
 from ..utils.dicom_dataset import QueryDataset, ResultDataset
@@ -67,6 +72,7 @@ def connect_to_server(service: DimseService):
     def decorator(func):
         @wraps(func)
         def gen_wrapper(self: "DimseConnector", *args, **kwargs):
+            self.raise_if_aborted()
             opened_connection = False
 
             is_connected = self.assoc and self.assoc.is_alive()
@@ -78,6 +84,8 @@ def connect_to_server(service: DimseService):
                 opened_connection = True
 
             try:
+                # It may have been aborted while the connection was opened
+                self.raise_if_aborted()
                 yield from func(self, *args, **kwargs)
             except GeneratorExit:
                 # Generator abandoned mid-stream — DIMSE responses are still
@@ -94,6 +102,7 @@ def connect_to_server(service: DimseService):
                 return
             except Exception as err:
                 self.abort_connection()
+                self.raise_if_aborted(cause=err)
                 raise err
             finally:
                 if opened_connection and self.auto_close and self.assoc:
@@ -101,6 +110,7 @@ def connect_to_server(service: DimseService):
 
         @wraps(func)
         def func_wrapper(self: "DimseConnector", *args, **kwargs):
+            self.raise_if_aborted()
             opened_connection = False
 
             is_connected = self.assoc and self.assoc.is_alive()
@@ -112,9 +122,12 @@ def connect_to_server(service: DimseService):
                 opened_connection = True
 
             try:
+                # It may have been aborted while the connection was opened
+                self.raise_if_aborted()
                 result = func(self, *args, **kwargs)
             except Exception as err:
                 self.abort_connection()
+                self.raise_if_aborted(cause=err)
                 raise err
 
             if opened_connection and self.auto_close and self.assoc:
@@ -150,6 +163,7 @@ class DimseConnector:
         self.network_timeout = network_timeout
         self.logs: list[DicomLogEntry] = []
         self._current_service: DimseService | None = None
+        self.aborted = threading.Event()
 
         if settings.ENABLE_DICOM_DEBUG_LOGGER:
             debug_logger()  # Debug mode of pynetdicom
@@ -174,6 +188,8 @@ class DimseConnector:
 
     @retry_dimse_connect
     def _associate(self, service: DimseService):
+        self.raise_if_aborted()
+
         ae = AE(settings.CALLING_AE_TITLE)
 
         # Speed up by reducing the number of required DIMSE messages
@@ -254,6 +270,27 @@ class DimseConnector:
             self.assoc.abort()
             self.assoc = None
             self._current_service = None
+
+    def abort(self) -> None:
+        """Abort the running operation for good, also from another thread.
+
+        It raises an OperationAbortedError instead of being retried, and so does every further
+        operation of this connector.
+        """
+        self.aborted.set()
+        # Only the thread of the operation resets self.assoc, as it may be using it right now
+        if assoc := self.assoc:
+            logger.debug("Aborting the operation on DICOM server %s.", self.server.ae_title)
+            assoc.abort()
+            # Ends the wait for the next response, which pynetdicom doesn't do on its own when
+            # the association is aborted by another thread
+            assoc.dimse.msg_queue.put((None, None))
+
+    def raise_if_aborted(self, cause: Exception | None = None) -> None:
+        if self.aborted.is_set() and not isinstance(cause, OperationAbortedError):
+            raise OperationAbortedError(
+                f"The operation on {self.server.ae_title} was aborted."
+            ) from cause
 
     @retry_dimse_find
     @connect_to_server("C-FIND")
@@ -460,6 +497,10 @@ class DimseConnector:
         assert self.dimse_timeout is not None
         try:
             while not move_done.wait(0.1):
+                if self.aborted.is_set():
+                    logger.debug("Aborting the C-MOVE of %s.", self.server.ae_title)
+                    break
+
                 idle_time = time.monotonic() - max(last_response_at[0], last_activity())
                 if idle_time > self.dimse_timeout:
                     logger.warning(

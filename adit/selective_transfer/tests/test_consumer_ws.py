@@ -29,6 +29,8 @@ Notes:
     cross the async/sync (and thread) boundary and need committed rows.
 """
 
+import asyncio
+import threading
 from typing import cast
 from unittest.mock import MagicMock
 
@@ -41,6 +43,7 @@ from channels.testing import WebsocketCommunicator
 from django.contrib.auth.models import AnonymousUser, Group
 from pydicom import Dataset
 
+from adit.core.errors import OperationAbortedError
 from adit.core.factories import DicomServerFactory
 from adit.core.models import DicomServer
 from adit.core.utils.auth_utils import grant_access
@@ -334,6 +337,41 @@ async def test_query_with_no_results_reports_no_studies(monkeypatch):
     await communicator.receive_from(timeout=5)  # spinner
     rest = await _drain(communicator, timeout=6)
     assert "No studies found" in rest
+    await _safe_disconnect(communicator)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_canceled_query_shows_no_error(monkeypatch):
+    user, source, destination = await database_sync_to_async(_build_user_with_access)()
+    querying = threading.Event()
+    aborted = threading.Event()
+
+    def find_studies(*args, **kwargs):
+        querying.set()
+        aborted.wait(10)
+        raise OperationAbortedError("Aborted")
+        yield
+
+    def fake_operator_factory(server):
+        op = MagicMock()
+        op.find_studies.side_effect = find_studies
+        op.abort.side_effect = aborted.set
+        return op
+
+    monkeypatch.setattr(consumers_module, "DicomOperator", fake_operator_factory)
+
+    communicator = await _connect(user)
+    await communicator.connect()
+    await communicator.send_json_to(_query_payload(source, destination))
+    await communicator.receive_from(timeout=5)  # spinner
+    assert await asyncio.to_thread(querying.wait, 5)
+
+    await communicator.send_json_to({"action": "cancel"})
+    rest = await _drain(communicator, timeout=3)
+
+    assert aborted.is_set()
+    assert "Something went wrong" not in rest
     await _safe_disconnect(communicator)
 
 

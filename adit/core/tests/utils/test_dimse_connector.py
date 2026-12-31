@@ -17,7 +17,12 @@ from pynetdicom.sop_class import StudyRootQueryRetrieveInformationModelMove  # t
 from pynetdicom.status import Status
 from pynetdicom.transport import ThreadedAssociationServer
 
-from adit.core.errors import AssociationLostError, DicomError, RetriableDicomError
+from adit.core.errors import (
+    AssociationLostError,
+    DicomError,
+    OperationAbortedError,
+    RetriableDicomError,
+)
 from adit.core.factories import DicomMoveServerFactory, DicomServerFactory
 from adit.core.utils.dicom_dataset import QueryDataset
 from adit.core.utils.dicom_utils import read_dataset
@@ -927,3 +932,87 @@ class TestCMoveReportedCount:
             [(_status(0x0000), None)],
         )
         assert connector.send_c_move_batch([_study_query()] * 3, "DEST") == [1, None, None]
+
+
+# Aborting an operation from another thread
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("last_activity", [time.monotonic, None])
+def test_abort_ends_a_silent_c_move_without_retrying_it(
+    mocker, last_activity: Callable[[], float] | None
+):
+    scp = _start_move_scp(9950, silence=3)
+    connector = _move_connector(9950)
+    # The abort must end the C-MOVE, not the timeout
+    connector.dimse_timeout = 60
+    associate = mocker.spy(AE, "associate")
+    abort = threading.Timer(0.5, connector.abort)
+    started_at = time.monotonic()
+    abort.start()
+    try:
+        with stamina.set_testing(True, attempts=5):
+            error = _run(
+                lambda: connector.send_c_move(_study_query(), "DEST", last_activity=last_activity)
+            )
+
+        assert isinstance(error, OperationAbortedError)
+        assert time.monotonic() - started_at < 2.5
+        assert associate.call_count == 1
+        assert _guard_threads() == []
+    finally:
+        abort.join()
+        scp.shutdown()
+
+
+@pytest.mark.django_db
+def test_aborted_connector_opens_no_connection(mocker):
+    associate = mocker.patch("adit.core.utils.dimse_connector.AE.associate")
+    connector = DimseConnector(DicomServerFactory.create())
+
+    connector.abort()
+
+    with pytest.raises(OperationAbortedError):
+        list(connector.send_c_find(_study_query()))
+    with pytest.raises(OperationAbortedError):
+        connector.send_c_move(_study_query(), "DEST")
+    associate.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_abort_while_connecting_sends_no_request(mocker):
+    connector = DimseConnector(DicomServerFactory.create())
+    association = create_association_mock()
+
+    def associate(*args, **kwargs):
+        connector.abort()
+        return association
+
+    mocker.patch("adit.core.utils.dimse_connector.AE.associate", side_effect=associate)
+
+    with pytest.raises(OperationAbortedError):
+        connector.send_c_move(_study_query(), "DEST")
+
+    association.send_c_move.assert_not_called()
+    association.abort.assert_called_once()
+    assert connector.assoc is None
+
+
+@pytest.mark.django_db
+def test_abort_during_a_c_find_does_not_send_it_again(mocker):
+    connector = DimseConnector(DicomServerFactory.create())
+    association = create_association_mock()
+    mocker.patch("adit.core.utils.dimse_connector.AE.associate", return_value=association)
+
+    def send_c_find(*args, **kwargs):
+        connector.abort()
+        # What pynetdicom returns once the association is aborted
+        yield Dataset(), None
+
+    association.send_c_find.side_effect = send_c_find
+
+    with stamina.set_testing(True, attempts=5):
+        with pytest.raises(OperationAbortedError):
+            list(connector.send_c_find(_study_query()))
+
+    assert association.send_c_find.call_count == 1

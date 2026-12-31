@@ -19,6 +19,7 @@ import stamina
 from django.conf import settings
 from pydicom import Dataset
 from pydicom.dataelem import RawDataElement
+from pydicom.dataset import FileMetaDataset
 from pydicom.tag import Tag
 from pynetdicom.sop_class import (
     PatientRootQueryRetrieveInformationModelFind,  # type: ignore
@@ -27,7 +28,12 @@ from pynetdicom.sop_class import (
 from pytest_django.fixtures import Settings
 from pytest_mock import MockerFixture
 
-from adit.core.errors import DicomError, IncompleteFetchError, RetriableDicomError
+from adit.core.errors import (
+    DicomError,
+    IncompleteFetchError,
+    OperationAbortedError,
+    RetriableDicomError,
+)
 from adit.core.factories import DicomWebServerFactory
 from adit.core.utils.dicom_dataset import QueryDataset, ResultDataset
 from adit.core.utils.dicom_operator import DicomOperator
@@ -2887,7 +2893,7 @@ def test_fetch_study_prefers_wado(mocker: MockerFixture):
     image = Dataset()
     image.SOPInstanceUID = "1.2.4.1"
     wado_mock = mocker.patch.object(
-        operator.dicom_web_connector, "send_wado_rs", return_value=iter([image])
+        operator.dicom_web_connector, "send_wado_rs", return_value=(ds for ds in [image])
     )
 
     received: list[Dataset] = []
@@ -2935,7 +2941,7 @@ def test_fetch_image_prefers_wado(mocker: MockerFixture):
     image = Dataset()
     image.SOPInstanceUID = "1.2.4.1"
     wado_mock = mocker.patch.object(
-        operator.dicom_web_connector, "send_wado_rs", return_value=iter([image])
+        operator.dicom_web_connector, "send_wado_rs", return_value=(ds for ds in [image])
     )
 
     received: list[Dataset] = []
@@ -3185,10 +3191,171 @@ def test_close_swallows_errors(mocker: MockerFixture):
 @pytest.mark.django_db
 def test_abort_aborts_both_connectors(mocker: MockerFixture):
     operator = create_dicom_operator()
-    dimse_abort = mocker.patch.object(operator.dimse_connector, "abort_connection")
+    dimse_abort = mocker.patch.object(operator.dimse_connector, "abort")
     web_abort = mocker.patch.object(operator.dicom_web_connector, "abort")
 
     operator.abort()
 
     dimse_abort.assert_called_once()
     web_abort.assert_called_once()
+
+
+@pytest.mark.django_db
+def test_abort_stops_a_c_get_without_retrying_it(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    # Arrange: a PACS that would send ten images
+    operator = create_dicom_operator()
+    association_mock = create_association_mock()
+    mocker.patch("adit.core.utils.dimse_connector.AE.associate", return_value=association_mock)
+    sent: list[int] = []
+
+    def send_c_get(*args, **kwargs):
+        store_handler, [store_errors] = association_mock.bind.call_args.args[1:]
+        for index in range(10):
+            event = mocker.MagicMock()
+            event.dataset = Dataset()
+            event.dataset.SOPInstanceUID = f"1.2.4.{index}"
+            event.file_meta = FileMetaDataset()
+            sent.append(index)
+            if store_handler(event, store_errors) != 0x0000:
+                # What pynetdicom returns once the association is aborted
+                yield Dataset(), None
+                return
+        yield from DicomTestHelper.create_successful_c_get_response()
+
+    association_mock.send_c_get.side_effect = send_c_get
+    received: list[str] = []
+
+    def callback(ds: Dataset) -> None:
+        received.append(ds.SOPInstanceUID)
+        if len(received) == 2:
+            operator.abort()
+
+    # Act
+    with stamina.set_testing(True, attempts=5):
+        with pytest.raises(OperationAbortedError):
+            operator.fetch_series("1", "1.123", "1.2.3.1", callback)
+
+    # Assert
+    assert received == ["1.2.4.0", "1.2.4.1"]
+    assert sent == [0, 1, 2]
+    assert association_mock.send_c_get.call_count == 1
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+
+
+@pytest.mark.django_db
+def test_abort_stops_a_wado_rs_fetch_and_closes_the_response(mocker: MockerFixture):
+    operator = create_dicomweb_operator()
+    sent: list[int] = []
+    closed = threading.Event()
+
+    def iter_study(study_uid: str):
+        try:
+            for index in range(10):
+                sent.append(index)
+                ds = Dataset()
+                ds.SOPInstanceUID = f"1.2.4.{index}"
+                yield ds
+        finally:
+            closed.set()
+
+    client = mocker.patch("adit.core.utils.dicom_web_connector.DICOMwebClient").return_value
+    client.iter_study.side_effect = iter_study
+
+    with stamina.set_testing(True, attempts=5):
+        # The error keeps the frames of the fetch alive, so only an explicit close ends the
+        # response
+        with pytest.raises(OperationAbortedError) as error:
+            operator.fetch_study("1", "1.123", lambda ds: operator.abort())
+        assert error.value and closed.is_set()
+
+    assert sent == [0, 1]
+    assert client.iter_study.call_count == 1
+
+
+@pytest.mark.django_db
+def test_abort_stops_a_c_move_without_retrying_it(
+    settings: Settings, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    # Arrange: the PACS sent the first of two images and keeps the C-MOVE open
+    dicom_operator, association_mock, file_path, ds = _setup_c_move_operator(
+        settings, mocker, 17930
+    )
+    association_mock.send_c_find.return_value = DicomTestHelper.create_successful_c_find_responses(
+        [{"SOPInstanceUID": ds.SOPInstanceUID}, {"SOPInstanceUID": IMAGE_B}]
+    )
+    transmit_server, loop = _start_transmit_server(17930)
+
+    def send_c_move(*args, **kwargs):
+        publish = transmit_server.publish_file(
+            ds.StudyInstanceUID, file_path, {"SOPInstanceUID": ds.SOPInstanceUID}
+        )
+        asyncio.run_coroutine_threadsafe(publish, loop).result(timeout=5)
+
+        # Like pynetdicom, which waits for the next response in this queue
+        assert association_mock.dimse.msg_queue.get(timeout=10) == (None, None)
+        yield Dataset(), None
+
+    association_mock.send_c_move.side_effect = send_c_move
+    aborts: list[threading.Thread] = []
+
+    def callback(ds: Dataset) -> None:
+        aborts.append(threading.Thread(target=dicom_operator.abort))
+        aborts[-1].start()
+
+    # Act
+    try:
+        with stamina.set_testing(True, attempts=5):
+            with pytest.raises(OperationAbortedError):
+                dicom_operator.fetch_series(
+                    ds.PatientID, ds.StudyInstanceUID, ds.SeriesInstanceUID, callback
+                )
+    finally:
+        asyncio.run_coroutine_threadsafe(transmit_server.stop(), loop).result(timeout=5)
+        for abort in aborts:
+            abort.join()
+
+    # Assert
+    assert len(aborts) == 1
+    assert association_mock.send_c_move.call_count == 1
+    assert "were not received" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_abort_ends_the_wait_for_images_of_a_finished_c_move(
+    settings: Settings, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    # Arrange: the C-MOVE succeeds, but its image never arrives
+    dicom_operator, association_mock, _, ds = _setup_c_move_operator(settings, mocker, 17931)
+    settings.C_MOVE_DOWNLOAD_TIMEOUT = 20
+    association_mock.send_c_find.return_value = DicomTestHelper.create_successful_c_find_responses(
+        [{"SOPInstanceUID": ds.SOPInstanceUID}]
+    )
+    transmit_server, loop = _start_transmit_server(17931)
+    aborts: list[threading.Timer] = []
+
+    def send_c_move(*args, **kwargs):
+        aborts.append(threading.Timer(1, dicom_operator.abort))
+        aborts[-1].start()
+        return DicomTestHelper.create_successful_c_move_response()
+
+    association_mock.send_c_move.side_effect = send_c_move
+    started_at = time.monotonic()
+
+    # Act
+    try:
+        with pytest.raises(OperationAbortedError):
+            dicom_operator.fetch_series(
+                ds.PatientID, ds.StudyInstanceUID, ds.SeriesInstanceUID, lambda ds: None
+            )
+        elapsed = time.monotonic() - started_at
+    finally:
+        asyncio.run_coroutine_threadsafe(transmit_server.stop(), loop).result(timeout=5)
+        for abort in aborts:
+            abort.join()
+
+    # Assert
+    assert elapsed < 10
+    assert association_mock.send_c_move.call_count == 1
+    assert "were not received" not in caplog.text

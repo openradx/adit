@@ -20,6 +20,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field
 from os import PathLike
 
@@ -27,7 +28,12 @@ from django.conf import settings
 from pydicom import Dataset
 from pynetdicom.events import Event
 
-from ..errors import DicomError, IncompleteFetchError, RetriableDicomError
+from ..errors import (
+    DicomError,
+    IncompleteFetchError,
+    OperationAbortedError,
+    RetriableDicomError,
+)
 from ..models import DicomServer
 from ..types import DicomLogEntry
 from .dicom_dataset import QueryDataset, ResultDataset
@@ -57,6 +63,8 @@ class _CMoveFetch:
     image_uids: dict[str, str]
     # The counted series: SeriesInstanceUID -> image count, if the PACS reports it
     series_counts: dict[str, int | None]
+    # Set when the operator is aborted
+    aborted: threading.Event
     # The listed images not received yet, the consumer removes each one it handed over
     missing_images: dict[str, str] = field(init=False)
     # The images the consumer handed over: SOPInstanceUID -> SeriesInstanceUID (if known)
@@ -90,7 +98,7 @@ class _CMoveFetch:
         self.missing_images = dict(self.image_uids)
 
     def receiving(self) -> bool:
-        return not self.receiving_errors and not self.consumer.done()
+        return not self.aborted.is_set() and not self.receiving_errors and not self.consumer.done()
 
     def in_scope(self, metadata: Metadata) -> bool:
         calling_ae_title = metadata.get("CallingAETitle")
@@ -181,7 +189,12 @@ class DicomOperator:
             logger.debug("Error closing DIMSE association", exc_info=True)
 
     def abort(self) -> None:
-        self.dimse_connector.abort_connection()
+        """Abort the running operation for good, also from another thread.
+
+        It raises an OperationAbortedError instead of being retried. The operator can't be used
+        anymore afterwards. Blocks for a moment while an association is closed.
+        """
+        self.dimse_connector.abort()
         self.dicom_web_connector.abort()
 
     def find_patients(
@@ -640,9 +653,10 @@ class DicomOperator:
     def _fetch_images_with_wado_rs(
         self, query: QueryDataset, callback: Callable[[Dataset], None]
     ) -> None:
-        images = self.dicom_web_connector.send_wado_rs(query)
-        for ds in images:
-            self._handle_fetched_image(ds, callback)
+        # Closed also when an image can't be handled, so that the PACS stops sending the others
+        with closing(self.dicom_web_connector.send_wado_rs(query)) as images:
+            for ds in images:
+                self._handle_fetched_image(ds, callback)
 
     def _fetch_images_with_c_get(
         self, query: QueryDataset, callback: Callable[[Dataset], None]
@@ -654,12 +668,13 @@ class DicomOperator:
             try:
                 self._handle_fetched_image(ds, callback)
             except Exception as err:
-                logger.error(
-                    "Store handler failed for SOP %s: %s",
-                    ds.SOPInstanceUID,
-                    err,
-                    exc_info=True,
-                )
+                if not isinstance(err, OperationAbortedError):
+                    logger.error(
+                        "Store handler failed for SOP %s: %s",
+                        ds.SOPInstanceUID,
+                        err,
+                        exc_info=True,
+                    )
                 store_errors.append(err)
 
                 # Unfortunately not all PACS servers support or respect a C-CANCEL request,
@@ -698,9 +713,11 @@ class DicomOperator:
                 delivery_broken = fetch.delivery_broken()
                 if not delivery_broken:
                     self._refetch(fetch)
+                self.dimse_connector.raise_if_aborted()
                 if not fetch.receiving_errors:
                     self._check_images_received(fetch, delivery_broken)
             except Exception as err:
+                self.dimse_connector.raise_if_aborted(cause=err)
                 # The consumer may have ended the connection, which then fails the C-MOVE. Its
                 # errors are raised in the finally block instead.
                 if not fetch.receiving_errors:
@@ -758,7 +775,9 @@ class DicomOperator:
                     )
                 )
             }
-        return _CMoveFetch(self.server, query, image_uids, series_counts)
+        return _CMoveFetch(
+            self.server, query, image_uids, series_counts, self.dimse_connector.aborted
+        )
 
     def _count_series_images(self, query: QueryDataset) -> dict[str, int | None]:
         """The series of the query, each with its image count if the PACS returns it."""
@@ -1181,6 +1200,7 @@ class DicomOperator:
         asyncio.run(consume(), debug=settings.DEBUG)
 
     def _handle_fetched_image(self, ds: Dataset, callback: Callable[[Dataset], None]) -> None:
+        self.dimse_connector.raise_if_aborted()
         try:
             callback(ds)
         except Exception as err:
