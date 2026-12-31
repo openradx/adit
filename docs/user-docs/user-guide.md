@@ -193,7 +193,7 @@ Uploading requires the "Can upload data" permission. To upload DICOM files to a 
 5. Start the upload process
 6. Monitor the upload progress and verify completion
 
-The files are pseudonymized in your browser before they are sent to ADIT, so unpseudonymized data never leaves your computer. If you upload further studies of a patient later, enter the same pseudonym again: the same original identifiers then result in the same pseudonymized values, and all dates are shifted by the same offset. With another pseudonym, or if another user uploads the files, the values differ. They also differ if an administrator changes the seed on the ADIT server (`ANONYMIZATION_SEED`).
+The files are pseudonymized in your browser before they are sent to ADIT, so unpseudonymized data never leaves your computer. If you upload further studies of a patient later, enter the same pseudonym again: the same original identifiers then result in the same pseudonymized values, and the dates are shifted by the same offset (except for some dates in DICOM sequences, see the [FAQ](faq.md)). With another pseudonym, or if another user uploads the files, the values differ. They also differ if an administrator changes the seed on the ADIT server (`ANONYMIZATION_SEED`).
 
 ### 7. Explore DICOM Data
 
