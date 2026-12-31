@@ -69,7 +69,9 @@ class BirthDateAnonymizer(ElementAnonymizer):
             return False
 
         offset_range = _MAX_BIRTH_DATE_OFFSET_HOURS - _MIN_BIRTH_DATE_OFFSET_HOURS
-        random_int = self._randomizer.to_int(f"birth_date_offset{data_element.value}")
+        # Old images may have the format YYYY.MM.DD
+        birth_date = str(data_element.value).replace(".", "")
+        random_int = self._randomizer.to_int(f"birth_date_offset{birth_date}")
         offset_hours = _MIN_BIRTH_DATE_OFFSET_HOURS + random_int % offset_range
         # Also shifts PatientBirthTime
         return DateTimeAnonymizer(-offset_hours)(dataset, data_element)

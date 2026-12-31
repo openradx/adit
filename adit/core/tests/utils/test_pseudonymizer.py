@@ -196,6 +196,12 @@ class TestBirthDate:
 
         assert len(offsets) == 3
 
+    @pytest.mark.filterwarnings("ignore:Invalid value for VR DA:UserWarning")
+    def test_offset_does_not_depend_on_notation(self):
+        old_notation = self._pseudonymize("seed", "1980.01.01")
+
+        assert old_notation.PatientBirthDate == self._pseudonymize("seed").PatientBirthDate
+
     def test_offset_is_random_without_seed(self):
         birth_dates = {self._pseudonymize(None).PatientBirthDate for _ in range(10)}
 
