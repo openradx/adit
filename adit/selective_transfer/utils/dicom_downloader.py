@@ -24,6 +24,7 @@ from adit.core.utils.dicom_dataset import QueryDataset
 from adit.core.utils.dicom_manipulator import DicomManipulator
 from adit.core.utils.dicom_operator import DicomOperator
 from adit.core.utils.dicom_utils import construct_download_file_path, write_dataset
+from adit.core.utils.pseudonymizer import Pseudonymizer, compute_seed
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,6 @@ logger = logging.getLogger(__name__)
 class DicomDownloader:
     def __init__(self, server_id: str):
         self.server_id = server_id
-        self.manipulator = DicomManipulator()
         # Must be unbounded, as put_nowait would drop images when the queue is full
         self.queue = asyncio.Queue[Dataset | None]()
         self._stopped = threading.Event()
@@ -124,8 +124,9 @@ class DicomDownloader:
         """Retrieves the study for download"""
 
         loop = asyncio.get_running_loop()
+        pseudonymizer = Pseudonymizer(seed=compute_seed(study_params["pseudonym"]))
         modifier = partial(
-            self.manipulator.manipulate,
+            DicomManipulator(pseudonymizer).manipulate,
             pseudonym=study_params["pseudonym"],
             trial_protocol_id=study_params["trial_protocol_id"],
             trial_protocol_name=study_params["trial_protocol_name"],
@@ -221,7 +222,9 @@ class DicomDownloader:
         finally:
             # Releases barrier (wait_until_ready) early if fetch_put_task fails early
             self._producer_checked_event.set()
-            await self.queue.put(None)
+            # The images are put by callbacks of the event loop, which may still be pending if the
+            # fetch ended at once. Put directly, the sentinel would overtake them.
+            asyncio.get_running_loop().call_soon(self.queue.put_nowait, None)
 
     async def zip_study(
         self,
