@@ -1,11 +1,20 @@
 from datetime import datetime, timedelta
+from io import BytesIO
 
 import pytest
-from pydicom import Dataset
+from pydicom import Dataset, dcmread, dcmwrite
+from pydicom.datadict import dictionary_VR, private_dictionary_VR, tag_for_keyword
 from pydicom.dataset import FileMetaDataset
-from pydicom.uid import UID
+from pydicom.uid import UID, ExplicitVRLittleEndian, ImplicitVRLittleEndian
 
-from adit.core.utils.pseudonymizer import Pseudonymizer, compute_pseudonym, compute_seed
+from adit.core.utils.pseudonymizer import (
+    KEPT_PRIVATE_ELEMENTS,
+    REMOVED_ELEMENTS,
+    REPLACED_ID_ELEMENTS,
+    Pseudonymizer,
+    compute_pseudonym,
+    compute_seed,
+)
 
 
 @pytest.fixture
@@ -232,32 +241,6 @@ class TestBirthDate:
         assert "PatientDeathDateInAlternativeCalendar" not in ds
 
     @pytest.mark.parametrize(
-        "creator, group, offset, vr, value",
-        [
-            ("DLX_PATNT_01", 0x0011, 0x01, "LT", "01/01/1980"),
-            ("SIEMENS RA GEN", 0x0011, 0x30, "LO", "19800101"),
-            ("SIEMENS CM VA0  CMS", 0x0013, 0x30, "DA", "19800101"),
-            ("SIEMENS CM VA0  CMS", 0x0013, 0x30, "UN", b"19800101"),
-        ],
-    )
-    def test_private_birth_date_is_removed(
-        self, pseudonymizer: Pseudonymizer, creator: str, group: int, offset: int, vr: str, value
-    ):
-        ds = create_base_dataset()
-        item = Dataset()
-        for dataset in [ds, item]:
-            # The first block belongs to another creator, so the real one gets another number
-            dataset.private_block(group, "OTHER", create=True).add_new(offset, "LO", "keep")
-            dataset.private_block(group, creator, create=True).add_new(offset, vr, value)
-        ds.RequestAttributesSequence = [item]
-
-        pseudonymizer.pseudonymize(ds, "PSEUDO")
-
-        for dataset in [ds, ds.RequestAttributesSequence[0]]:
-            assert offset not in dataset.private_block(group, creator)
-            assert dataset.private_block(group, "OTHER")[offset].value == "keep"
-
-    @pytest.mark.parametrize(
         "keyword, value", [("Date", "19800101"), ("DateTime", "19800101101500.000000+0100")]
     )
     def test_birth_date_in_structured_report(self, keyword: str, value: str):
@@ -301,6 +284,149 @@ class TestBirthDate:
         pseudonymizer.pseudonymize(ds, "PSEUDO")
 
         assert [item.TextValue for item in ds.ContentSequence] == ["REMOVED", "1980-01-01"]
+
+
+class TestPrivateElements:
+    @staticmethod
+    def _create_dataset(transfer_syntax_uid: UID = ExplicitVRLittleEndian) -> Dataset:
+        """Create a dataset with private elements that is read from a file like a received one."""
+        ds = create_base_dataset()
+        ds.file_meta.TransferSyntaxUID = transfer_syntax_uid
+        item = Dataset()
+        for dataset in [ds, item]:
+            # The first block belongs to another creator, so the known one gets another number
+            block = dataset.private_block(0x0019, "OTHER", create=True)
+            block.add_new(0x0C, "LO", "Doe^John")
+            block = dataset.private_block(0x0019, "SIEMENS MR HEADER", create=True)
+            block.add_new(0x08, "CS", "IMAGE NUM 4")
+            block.add_new(0x0C, "IS", "1000")
+            block.add_new(0x0E, "FD", [0.5, -0.5, 0.123456789])
+            block = dataset.private_block(0x0029, "SIEMENS CSA HEADER", create=True)
+            block.add_new(0x10, "OB", b"1.2.3.4.5\0")
+        ds.RequestAttributesSequence = [item]
+
+        buffer = BytesIO()
+        dcmwrite(buffer, ds, enforce_file_format=True)
+        buffer.seek(0)
+        return dcmread(buffer)
+
+    @pytest.mark.parametrize(
+        "transfer_syntax_uid", [ExplicitVRLittleEndian, ImplicitVRLittleEndian]
+    )
+    def test_only_known_technical_elements_are_kept(
+        self, pseudonymizer: Pseudonymizer, transfer_syntax_uid: UID
+    ):
+        ds = self._create_dataset(transfer_syntax_uid)
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        for dataset in [ds, ds.RequestAttributesSequence[0]]:
+            private_elements = [element for element in dataset if element.tag.is_private]
+            assert [element.tag for element in private_elements] == [
+                (0x0019, 0x0011),
+                (0x0019, 0x110C),
+                (0x0019, 0x110E),
+            ]
+            creator, b_value, direction = [element.value for element in private_elements]
+            assert creator == "SIEMENS MR HEADER"
+            assert b_value == 1000
+            assert list(direction) == [0.5, -0.5, 0.123456789]
+
+    def test_known_element_in_other_group_is_removed(self, pseudonymizer: Pseudonymizer):
+        ds = create_base_dataset()
+        ds.private_block(0x0021, "SIEMENS MR HEADER", create=True).add_new(0x0C, "LO", "Doe^John")
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        assert not [element for element in ds if element.tag.is_private]
+
+    def test_element_without_creator_is_removed(self, pseudonymizer: Pseudonymizer):
+        ds = create_base_dataset()
+        ds.add_new((0x0019, 0x100C), "LO", "Doe^John")
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        assert (0x0019, 0x100C) not in ds
+
+    @pytest.mark.parametrize(
+        "creator, group, offset",
+        [
+            ("SIEMENS MR  HEADER ", 0x0019, 0x0C),
+            ("Philips Imaging DD 001", 0x2001, 0x03),
+            ("PHILIPS IMAGING DD 001", 0x2001, 0x03),
+            ("Image Private Header", 0x0065, 0x09),
+        ],
+    )
+    def test_creator_is_compared_regardless_of_spaces_and_case(
+        self, pseudonymizer: Pseudonymizer, creator: str, group: int, offset: int
+    ):
+        ds = create_base_dataset()
+        block = ds.private_block(group, creator, create=True)
+        block.add_new(offset, "FD", 50.0)
+        block.add_new(0xFF, "LO", "Doe^John")
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        assert ds[group, 0x1000 + offset].value == 50
+        assert (group, 0x10FF) not in ds
+
+    def test_private_elements_can_be_kept(self):
+        ds = self._create_dataset()
+
+        Pseudonymizer(keep_private_elements=True).pseudonymize(ds, "PSEUDO")
+
+        assert ds.PatientID == "PSEUDO"
+        for dataset in [ds, ds.RequestAttributesSequence[0]]:
+            assert dataset[0x0029, 0x1010].value.startswith(b"1.2.3.4.5")
+
+    def test_kept_elements_are_numbers(self):
+        """Text and binary data can contain anything, also information about the patient."""
+        for (creator, group), offsets in KEPT_PRIVATE_ELEMENTS.items():
+            if creator == "Image Private Header":
+                continue  # Not in pydicom's private dictionary
+            for offset in offsets:
+                vr = private_dictionary_VR((group, 0x1000 + offset), creator)
+                assert vr in {"DS", "FD", "FL", "IS", "US"}, (creator, hex(offset))
+
+
+class TestAdmissionAndIssuers:
+    def test_ids_are_replaced(self):
+        def pseudonymize(admission_id: str) -> Dataset:
+            ds = create_base_dataset()
+            item = Dataset()
+            for dataset in [ds, item]:
+                dataset.AdmissionID = admission_id
+                dataset.ServiceEpisodeID = "EPISODE-1"
+            ds.RequestAttributesSequence = [item]
+            Pseudonymizer(seed="seed").pseudonymize(ds, "PSEUDO")
+            return ds
+
+        ds = pseudonymize("ADMISSION-1")
+
+        for keyword in REPLACED_ID_ELEMENTS:
+            value = ds[keyword].value
+            assert value and value not in {"ADMISSION-1", "EPISODE-1"}
+            assert ds.RequestAttributesSequence[0][keyword].value == value
+        assert ds.AdmissionID == pseudonymize("ADMISSION-1").AdmissionID
+        assert ds.AdmissionID != pseudonymize("ADMISSION-2").AdmissionID
+
+    def test_issuers_are_removed(self, pseudonymizer: Pseudonymizer):
+        issuer = Dataset()
+        issuer.LocalNamespaceEntityID = "Example Hospital"
+        ds = create_base_dataset()
+        item = Dataset()
+        for dataset in [ds, item]:
+            for keyword in REMOVED_ELEMENTS:
+                tag = tag_for_keyword(keyword)
+                assert tag is not None
+                is_sequence = dictionary_VR(tag) == "SQ"
+                setattr(dataset, keyword, [issuer] if is_sequence else "Example Hospital")
+        ds.RequestAttributesSequence = [item]
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        for dataset in [ds, ds.RequestAttributesSequence[0]]:
+            assert not [keyword for keyword in REMOVED_ELEMENTS if keyword in dataset]
 
 
 class TestComputePseudonym:

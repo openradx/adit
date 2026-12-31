@@ -509,6 +509,9 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         # would show which studies belong to the same patient. The seeds are kept by study, as its
         # series may have different patient IDs.
         random_seeds: defaultdict[str, str] = defaultdict(secrets.token_hex)
+        # dcm2niix needs private elements, and only its output leaves the temporary folder. See
+        # _transfer_single_series(), which only converts if there is no destination server.
+        keep_private_elements = job.convert_to_nifti and dest_operator is None
 
         for patient_id, studies in grouped_volumes.items():
             for study_uid, volumes_list in studies.items():
@@ -517,7 +520,9 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 pseudonymizer: Pseudonymizer | None = None
                 if job.pseudonymize:
                     seed = job.pseudonym_salt or random_seeds[study_uid]
-                    pseudonymizer = Pseudonymizer(seed=seed)
+                    pseudonymizer = Pseudonymizer(
+                        seed=seed, keep_private_elements=keep_private_elements
+                    )
 
                 if study_count > 1:
                     # Pacing delay between consecutive studies. Each study opens a

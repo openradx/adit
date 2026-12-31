@@ -171,8 +171,11 @@ class TransferTaskProcessor(DicomTaskProcessor):
             series_uids_override = [s.SeriesInstanceUID for s in convertible]
 
         with tempfile.TemporaryDirectory(prefix="adit_") as tmpdir:
+            # dcm2niix needs private elements, and only its output leaves the temporary folder
             patient_folder = self._download_to_folder(
-                Path(tmpdir), series_uids_override=series_uids_override
+                Path(tmpdir),
+                series_uids_override=series_uids_override,
+                keep_private_elements=True,
             )
             subfolders = [f for f in patient_folder.iterdir() if f.is_dir()]
             assert len(subfolders) == 1
@@ -220,6 +223,7 @@ class TransferTaskProcessor(DicomTaskProcessor):
         self,
         download_folder: Path,
         series_uids_override: list[str] | None = None,
+        keep_private_elements: bool = False,
     ) -> Path:
         pseudonym = self.transfer_task.pseudonym or None
         if pseudonym:
@@ -259,7 +263,9 @@ class TransferTaskProcessor(DicomTaskProcessor):
         study_folder = patient_folder / f"{prefix}-{modalities}"
         os.makedirs(study_folder, exist_ok=True)
 
-        dicom_manipulator = DicomManipulator(Pseudonymizer(seed=compute_seed(pseudonym)))
+        dicom_manipulator = DicomManipulator(
+            Pseudonymizer(seed=compute_seed(pseudonym), keep_private_elements=keep_private_elements)
+        )
 
         modifier = partial(
             dicom_manipulator.manipulate,

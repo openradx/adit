@@ -147,7 +147,7 @@ High-level abstraction layers for PACS communication:
 - **DicomWebConnector**: DICOMweb REST API via dicomweb-client
 - **FileTransmitClient**: Inter-container TCP file transfer for C-MOVE operations
 - **StoreScp** (`store_scp.py`): C-STORE SCP server, run by `./manage.py receiver` in the receiver container
-- **Pseudonymizer**: DICOM anonymization/pseudonymization using dicognito
+- **Pseudonymizer**: DICOM anonymization/pseudonymization using dicognito. The library of the DICOM Upload follows dicognito, so whatever ADIT does differently belongs into element handlers in ADIT, with the same rules on the server (`pseudonymizer.py`) and in the browser (`adit/upload/static/upload/upload.js`)
 
 Data modification pattern: download to temp folder -> transform (pseudonymize) -> upload to destination
 

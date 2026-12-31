@@ -2778,6 +2778,55 @@ def test_process_names_nifti_folder_after_pseudonymized_series_uid(
     assert output_path.name == f"Axial_{pseudonymized_uid}"
 
 
+@pytest.mark.parametrize("destination", ["nifti", "folder", "server"])
+def test_process_keeps_private_elements_only_for_nifti_conversion(
+    mocker: MockerFixture, tmp_path: Path, destination: str
+):
+    datasets: list[Dataset] = []
+
+    def read_datasets(dicom_dir: Path) -> None:
+        datasets.extend(read_dataset(path) for path in dicom_dir.rglob("*.dcm"))
+
+    if destination == "server":
+        processor, dest_operator = _make_process_env_server_dest(mocker)
+        dest_operator.upload_images.side_effect = read_datasets
+        # Conversion is not possible for a server
+        processor.mass_task.job.convert_to_nifti = True
+    else:
+        processor = _make_process_env(mocker, tmp_path, convert_to_nifti=destination == "nifti")
+
+    def fake_convert(volume: MassTransferVolume, dicom_dir: Path, output_path: Path) -> list[Path]:
+        read_datasets(dicom_dir)
+        return []
+
+    mocker.patch.object(processor, "_convert_series", side_effect=fake_convert)
+
+    sample_files = (Path(settings.BASE_PATH) / "samples" / "dicoms").rglob("*.dcm")
+    sample_ds = next(ds for ds in map(read_dataset, sample_files) if ds.Modality == "MR")
+    csa_header = (0x0029, 0x1020)
+    assert csa_header in sample_ds
+
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=str(sample_ds.SeriesInstanceUID))],
+    )
+    source_operator = mocker.MagicMock()
+    source_operator.fetch_series.side_effect = lambda *, callback, **kwargs: callback(sample_ds)
+    operators = [dest_operator, source_operator] if destination == "server" else [source_operator]
+    mocker.patch("adit.mass_transfer.processors.DicomOperator", side_effect=operators)
+    processor.mass_task.job.trial_protocol_id = ""
+    processor.mass_task.job.trial_protocol_name = ""
+
+    processor.process()
+
+    if destination == "folder":
+        read_datasets(tmp_path / "output")
+    [ds] = datasets
+    assert (csa_header in ds) is (destination == "nifti")
+    assert not list((tmp_path / "output").rglob("*.dcm")) or destination == "folder"
+
+
 def test_process_names_folder_after_original_series_uid_without_pseudonymization(
     mocker: MockerFixture, tmp_path: Path
 ):

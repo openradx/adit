@@ -340,9 +340,7 @@ def test_transfer_to_folder_pseudonymizes_dataset(mocker: MockerFixture):
     source_operator_mock.find_studies.return_value = iter([study])
     # Pseudonymized whole-study transfer queries series of the study (CT is kept,
     # SR would be excluded but is not present here).
-    source_operator_mock.find_series.return_value = iter(
-        [_make_series("1.2.3.4.5", "CT")]
-    )
+    source_operator_mock.find_series.return_value = iter([_make_series("1.2.3.4.5", "CT")])
 
     # The original (identifiable) image that the PACS would deliver.
     original = Dataset()
@@ -438,3 +436,62 @@ def test_rerun_task_pseudonymizes_alike_only_with_salt(
     assert (first.StudyInstanceUID == second.StudyInstanceUID) is same_uids
     assert (first.SeriesInstanceUID == second.SeriesInstanceUID) is same_uids
     assert (first.SOPInstanceUID == second.SOPInstanceUID) is same_uids
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("archive_password", "convert_to_nifti", "kept"),
+    [
+        ("", True, True),
+        ("", False, False),
+        # An archive contains the DICOM files, even if they should be converted
+        ("password", True, False),
+    ],
+)
+def test_private_elements_are_only_kept_for_nifti_conversion(
+    mocker: MockerFixture, archive_password: str, convert_to_nifti: bool, kept: bool
+):
+    task = ExampleTransferTaskFactory.create(
+        source=DicomServerFactory(),
+        destination=DicomFolderFactory(),
+        series_uids=[],
+        pseudonym="SECRET01",
+        job__trial_protocol_id="",
+        job__archive_password=archive_password,
+        job__convert_to_nifti=convert_to_nifti,
+    )
+    _, study = create_resources(task)
+
+    def fetch_series(patient_id, study_uid, series_uid, callback):
+        ds = Dataset()
+        ds.StudyInstanceUID = study_uid
+        ds.SeriesInstanceUID = series_uid
+        ds.SOPInstanceUID = "1.2.3.4.5.6"
+        ds.private_block(0x0029, "SIEMENS CSA HEADER", create=True).add_new(0x10, "OB", b"1.2")
+        ds.file_meta = FileMetaDataset()
+        callback(ds)
+
+    source_operator_mock = mocker.create_autospec(DicomOperator)
+    source_operator_mock.find_studies.side_effect = lambda *args: iter([study])
+    source_operator_mock.find_series.side_effect = lambda *args: iter(
+        [_make_series("1.2.3.4.5", "MR")]
+    )
+    source_operator_mock.fetch_series.side_effect = fetch_series
+    write_mock = mocker.patch("adit.core.processors.write_dataset", autospec=True)
+    converter_mock = mocker.patch("adit.core.processors.DicomToNiftiConverter", autospec=True)
+    mocker.patch("adit.core.processors._add_to_archive", autospec=True)
+    if not archive_password and not convert_to_nifti:
+        # Avoid touching the (faked, read-only) destination folder path.
+        mocker.patch("adit.core.processors.os.makedirs", autospec=True)
+        mocker.patch("adit.core.processors.Path.mkdir", autospec=True)
+
+    processor = TransferTaskProcessor(task)
+    mocker.patch.object(processor, "source_operator", source_operator_mock)
+    processor.process()
+
+    written_ds, path = write_mock.call_args.args
+    assert written_ds.PatientID == "SECRET01"
+    assert ((0x0029, 0x1010) in written_ds) is kept
+    assert converter_mock.return_value.convert.called is kept
+    if kept:
+        assert not path.is_relative_to(task.destination.dicomfolder.path)
