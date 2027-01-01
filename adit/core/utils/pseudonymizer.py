@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dicognito.anonymizer import Anonymizer
 from dicognito.datetimeanonymizer import DateTimeAnonymizer
 from dicognito.element_anonymizer import ElementAnonymizer
+from dicognito.idanonymizer import IDAnonymizer
 from dicognito.randomizer import Randomizer
 from dicognito.unwantedelements import UnwantedElementsStripper
 from dicognito.value_keeper import ValueKeeper
@@ -24,12 +25,50 @@ _MAX_BIRTH_DATE_OFFSET_HOURS = 730 * 24
 # The concept (DCM, 121031) "Subject Birth Date" of structured reports
 _BIRTH_DATE_CONCEPT = ("DCM", "121031")
 
-# Private creator, group and element offset of the birth dates in pydicom's private dictionary
-_PRIVATE_BIRTH_DATES = {
-    ("DLX_PATNT_01", 0x0011, 0x01),
-    ("SIEMENS CM VA0 CMS", 0x0013, 0x30),
-    ("SIEMENS RA GEN", 0x0011, 0x30),
+# The rules below go beyond what dicognito does. The DICOM Upload, whose library follows dicognito,
+# needs the same ones, as data should not differ by the way it is pseudonymized.
+
+# The only private elements that are kept, by private creator and group, as offsets in the block
+# of the creator. They are purely technical values without which images can't be interpreted
+# correctly. Never add elements with free text or binary data (such as the Siemens CSA headers,
+# which contain original UIDs).
+KEPT_PRIVATE_ELEMENTS: dict[tuple[str, int], frozenset[int]] = {
+    # Number of images in a mosaic, b-value, diffusion gradient direction, b-matrix, bandwidth per
+    # pixel in phase encoding direction, slice times of a mosaic
+    ("SIEMENS MR HEADER", 0x0019): frozenset({0x0A, 0x0C, 0x0E, 0x27, 0x28, 0x29}),
+    # b-value. Without the diffusion gradient direction, dcm2niix takes it for 0.
+    ("GEMS_PARM_01", 0x0043): frozenset({0x39}),
+    # Diffusion gradient direction
+    ("GEMS_ACQU_01", 0x0019): frozenset({0xBB, 0xBC, 0xBD}),
+    # b-value
+    ("Philips Imaging DD 001", 0x2001): frozenset({0x03}),
+    # Intercept and slope of the scaling to quantitative values, diffusion gradient direction
+    ("Philips MR Imaging DD 001", 0x2005): frozenset({0x0D, 0x0E, 0xB0, 0xB1, 0xB2}),
+    # Factors for the standardized uptake value and the activity concentration
+    ("Philips PET Private Group", 0x7053): frozenset({0x00, 0x09}),
+    # b-value, diffusion gradient direction and number of images in a mosaic of United Imaging (UIH)
+    ("Image Private Header", 0x0065): frozenset({0x09, 0x37, 0x50}),
 }
+
+# Some Philips images have the name of the creator in upper case
+_KEPT_OFFSETS = {
+    (creator.upper(), group): offsets for (creator, group), offsets in KEPT_PRIVATE_ELEMENTS.items()
+}
+
+REPLACED_ID_ELEMENTS = ("AdmissionID", "ServiceEpisodeID")
+
+REMOVED_ELEMENTS = (
+    # Can name the hospital
+    "IssuerOfAccessionNumberSequence",
+    "IssuerOfAdmissionID",
+    "IssuerOfAdmissionIDSequence",
+    "IssuerOfPatientIDQualifiersSequence",
+    "IssuerOfServiceEpisodeID",
+    "IssuerOfServiceEpisodeIDSequence",
+    # Free text that dicognito doesn't recognize as dates
+    "PatientBirthDateInAlternativeCalendar",
+    "PatientDeathDateInAlternativeCalendar",
+)
 
 
 def compute_pseudonym(seed: str, identifier: str, length: int) -> str:
@@ -110,28 +149,35 @@ class BirthDateAnonymizer(ElementAnonymizer):
         yield "Replace a birth date that is stored as text in a structured report"
 
 
-class PrivateBirthDateStripper(ElementAnonymizer):
-    """Removes private elements that are known to contain the birth date.
+class PrivateElementStripper(ElementAnonymizer):
+    """Removes all private elements except those in KEPT_PRIVATE_ELEMENTS.
 
-    dicognito leaves them unchanged or shifts them by the offset of the other dates.
+    Vendors can store anything in private elements, including names and IDs of the patient.
     """
 
     def __call__(self, dataset: Dataset, data_element: DataElement) -> bool:
         tag = data_element.tag
-        if not tag.is_private or tag.is_private_creator:
+        if not tag.is_private:
             return False
 
-        creator = dataset.get((tag.group, tag.element >> 8))
-        # Compare regardless of the number of spaces inside the name
-        name = " ".join(str(creator.value).split()) if creator else ""
-        if (name, tag.group, tag.element & 0xFF) not in _PRIVATE_BIRTH_DATES:
-            return False
+        # The element that reserves the block for its creator is visited before the block. It is
+        # kept, too, as the elements in the block have no meaning without it.
+        creator_tag = tag if tag.is_private_creator else (tag.group, tag.element >> 8)
+        creator = dataset.get(creator_tag)
+        # Compare regardless of case and of the number of spaces inside the name
+        name = " ".join(str(creator.value).upper().split()) if creator else ""
+        kept_offsets = _KEPT_OFFSETS.get((name, tag.group), frozenset())
 
-        del dataset[tag]
+        if tag.is_private_creator:
+            keep = bool(kept_offsets)
+        else:
+            keep = (tag.element & 0xFF) in kept_offsets
+        if not keep:
+            del dataset[tag]
         return True
 
     def describe_actions(self) -> Iterator[str]:
-        yield "Remove private elements with the birth date"
+        yield "Remove private elements except for a few technical ones"
 
 
 class Pseudonymizer:
@@ -143,6 +189,7 @@ class Pseudonymizer:
         self,
         anonymizer: Anonymizer | None = None,
         seed: str | None = None,
+        keep_private_elements: bool = False,
     ) -> None:
         """
         Initialize the Pseudonymizer.
@@ -151,11 +198,14 @@ class Pseudonymizer:
         If an existing Anonymizer is provided, it will be used instead of creating a new one.
         When a seed is provided, the anonymizer produces deterministic results —
         the same input always maps to the same output.
+
+        Private elements can identify the patient. Only keep them in temporary files, for
+        example because dcm2niix reads them, but never in data that leaves ADIT.
         """
         self._seed = seed
-        self.anonymizer = anonymizer or self._setup_anonymizer(seed=seed)
+        self.anonymizer = anonymizer or self._setup_anonymizer(seed, keep_private_elements)
 
-    def _setup_anonymizer(self, seed: str | None = None) -> Anonymizer:
+    def _setup_anonymizer(self, seed: str | None, keep_private_elements: bool) -> Anonymizer:
         """
         Set up the anonymizer instance and configure it to skip specific elements.
 
@@ -165,14 +215,12 @@ class Pseudonymizer:
         for element in settings.SKIP_ELEMENTS_ANONYMIZATION:
             anonymizer.add_element_handler(ValueKeeper(element))
         anonymizer.add_element_handler(BirthDateAnonymizer(seed))
-        anonymizer.add_element_handler(PrivateBirthDateStripper())
-        # Free text that dicognito doesn't recognize as dates
         anonymizer.add_element_handler(
-            UnwantedElementsStripper(
-                "PatientBirthDateInAlternativeCalendar",
-                "PatientDeathDateInAlternativeCalendar",
-            )
+            IDAnonymizer(Randomizer(seed), "", "", *REPLACED_ID_ELEMENTS)
         )
+        anonymizer.add_element_handler(UnwantedElementsStripper(*REMOVED_ELEMENTS))
+        if not keep_private_elements:
+            anonymizer.add_element_handler(PrivateElementStripper())
         return anonymizer
 
     def pseudonymize(self, ds: Dataset, pseudonym: str) -> None:
