@@ -51,6 +51,12 @@ class FormatNotAcceptedError(DicomError):
     pass
 
 
+class SopClassNotAcceptedError(FormatNotAcceptedError):
+    """The server does not accept the type of an image with any transfer syntax."""
+
+    pass
+
+
 class IncompleteFetchError(RetriableDicomError):
     """Images of a C-MOVE download are still missing after all re-fetch rounds.
 

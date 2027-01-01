@@ -5,7 +5,12 @@ from django.urls import reverse
 from django.utils import timezone
 from pydicom import Dataset, Sequence
 
-from adit.core.errors import DicomError, FormatNotAcceptedError, RetriableDicomError
+from adit.core.errors import (
+    DicomError,
+    FormatNotAcceptedError,
+    RetriableDicomError,
+    SopClassNotAcceptedError,
+)
 from adit.core.models import DicomServer
 from adit.core.utils.dicom_operator import DicomOperator
 
@@ -39,7 +44,10 @@ async def stow_store(dest_server: DicomServer, ds: Dataset) -> tuple[Dataset, bo
     except FormatNotAcceptedError as err:
         logger.error("Failed to upload dataset %s: %s", ds.SOPInstanceUID, err)
         # Only concerns this instance, the others of the request may have another format
-        result_ds.FailureReason = 0xC122  # Referenced Transfer Syntax not supported
+        if isinstance(err, SopClassNotAcceptedError):
+            result_ds.FailureReason = 0x0122  # Referenced SOP Class not supported
+        else:
+            result_ds.FailureReason = 0xC122  # Referenced Transfer Syntax not supported
     except RetriableDicomError as err:
         logger.exception(err)
         raise ServiceUnavailableApiError(str(err))

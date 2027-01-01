@@ -52,6 +52,7 @@ from ..errors import (
     FormatNotAcceptedError,
     OperationAbortedError,
     RetriableDicomError,
+    SopClassNotAcceptedError,
 )
 from ..models import DicomServer
 from ..types import DicomLogEntry
@@ -81,6 +82,9 @@ CONVERTIBLE_TRANSFER_SYNTAXES = (
     ExplicitVRLittleEndian,
     DeflatedExplicitVRLittleEndian,
 )
+
+# Why a server rejected a presentation context (PS3.8, table 9-18)
+ABSTRACT_SYNTAX_NOT_SUPPORTED = 0x03
 
 
 def connect_to_server(service: DimseService):
@@ -552,56 +556,73 @@ class DimseConnector:
         if isinstance(resource, list):
             # Saves opening another association for them later
             for ds in resource:
-                self._remember_compressed_format(ds)
+                if image_format := self._get_format(ds):
+                    self._remember_compressed_format(image_format)
 
         self._send_c_store(resource, modifier, msg_id)
 
-    def _remember_compressed_format(self, ds: Dataset) -> tuple[UID, UID] | None:
-        """Offer the format of a compressed image in the next association.
+    def _get_format(self, ds: Dataset) -> tuple[UID, UID] | None:
+        """Get the SOP class and transfer syntax, or None if one is missing or invalid.
 
-        Returns:
-            The SOP class and transfer syntax, or None if the image needs no context of its own
+        Without a valid format only sending this image fails. If it was offered, no association
+        could be opened anymore.
         """
-        file_meta = getattr(ds, "file_meta", Dataset())
-        if "TransferSyntaxUID" not in file_meta or "SOPClassUID" not in ds:
-            return None
-        compressed_format = (ds.SOPClassUID, file_meta.TransferSyntaxUID)
-        if file_meta.TransferSyntaxUID in CONVERTIBLE_TRANSFER_SYNTAXES:
-            return None
-        if not all(isinstance(uid, UID) and uid.is_valid for uid in compressed_format):
-            # No association could be opened anymore with an invalid UID. Without it, only
-            # sending this image fails. An empty UID in a file is read as str, not as UID.
-            return None
+        sop_class_uid = ds.get("SOPClassUID")
+        transfer_syntax_uid = getattr(ds, "file_meta", Dataset()).get("TransferSyntaxUID")
+        for uid in (sop_class_uid, transfer_syntax_uid):
+            # An empty UID in a file is read as str, not as UID
+            if not isinstance(uid, UID) or not uid.is_valid:
+                return None
+        return sop_class_uid, transfer_syntax_uid
 
-        if compressed_format not in self._compressed_formats:
-            self._compressed_formats.append(compressed_format)
-        return compressed_format
+    def _remember_compressed_format(self, image_format: tuple[UID, UID]) -> None:
+        """Offer the format of a compressed image in the next association."""
+        _, transfer_syntax_uid = image_format
+        if (
+            transfer_syntax_uid not in CONVERTIBLE_TRANSFER_SYNTAXES
+            and image_format not in self._compressed_formats
+        ):
+            self._compressed_formats.append(image_format)
 
     def _ensure_format_is_accepted(self, ds: Dataset) -> None:
         """Open another association if the current one doesn't offer the format of the image."""
-        compressed_format = self._remember_compressed_format(ds)
-        if compressed_format is None:
+        image_format = self._get_format(ds)
+        if image_format is None:
             return
+
+        self._remember_compressed_format(image_format)
+        sop_class_uid, transfer_syntax_uid = image_format
+        is_convertible = transfer_syntax_uid in CONVERTIBLE_TRANSFER_SYNTAXES
+        usable = CONVERTIBLE_TRANSFER_SYNTAXES if is_convertible else (transfer_syntax_uid,)
 
         def is_in(contexts: list[PresentationContext]) -> bool:
             return any(
-                cx.abstract_syntax == sop_class_uid and transfer_syntax_uid in cx.transfer_syntax
+                cx.abstract_syntax == sop_class_uid
+                and any(uid in usable for uid in cx.transfer_syntax)
                 for cx in contexts
             )
 
-        sop_class_uid, transfer_syntax_uid = compressed_format
         assert self.assoc
         if not is_in(self.assoc.requestor.requested_contexts):
+            if is_convertible:
+                return  # We don't offer this SOP class, so the server didn't reject it
+
             self.close_connection()
             self.open_connection("C-STORE")
             # It may have been aborted while the connection was opened
             self.raise_if_aborted()
 
-        if not is_in(self.assoc.accepted_contexts):
-            raise FormatNotAcceptedError(
-                f"{self.server} does not accept {sop_class_uid.name} "
-                f"with the transfer syntax {transfer_syntax_uid.name}."
-            )
+        if is_in(self.assoc.accepted_contexts):
+            return
+
+        contexts = self.assoc.accepted_contexts + self.assoc.rejected_contexts
+        results = {cx.result for cx in contexts if cx.abstract_syntax == sop_class_uid}
+        if results == {ABSTRACT_SYNTAX_NOT_SUPPORTED}:
+            raise SopClassNotAcceptedError(f"{self.server} does not accept {sop_class_uid.name}.")
+        raise FormatNotAcceptedError(
+            f"{self.server} does not accept {sop_class_uid.name} "
+            f"with the transfer syntax {transfer_syntax_uid.name}."
+        )
 
     @retry_dimse_store
     @connect_to_server("C-STORE")

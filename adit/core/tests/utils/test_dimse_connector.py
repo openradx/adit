@@ -27,6 +27,7 @@ from pydicom.uid import (
     MRImageStorage,
     RLELossless,
     SecondaryCaptureImageStorage,
+    UltrasoundImageStorage,
 )
 from pynetdicom import AE, ALL_TRANSFER_SYNTAXES, evt
 from pynetdicom.sop_class import StudyRootQueryRetrieveInformationModelMove  # type: ignore
@@ -39,6 +40,7 @@ from adit.core.errors import (
     FormatNotAcceptedError,
     OperationAbortedError,
     RetriableDicomError,
+    SopClassNotAcceptedError,
 )
 from adit.core.factories import DicomMoveServerFactory, DicomServerFactory
 from adit.core.utils.dicom_dataset import QueryDataset
@@ -674,6 +676,44 @@ class TestSendCompressedImages:
             scp.create_connector().send_c_store([_create_image(RLELossless)])
 
         assert not scp.received
+        assert scp.associations == 1
+
+    def test_server_that_does_not_accept_uncompressed_images(self, start_storage_scp):
+        scp = start_storage_scp([RLELossless])
+        compressed = _create_image(RLELossless, number=1)
+        uncompressed = _create_image(ExplicitVRLittleEndian, number=2)
+
+        with pytest.raises(
+            FormatNotAcceptedError, match="with the transfer syntax Explicit VR Little Endian"
+        ) as exc_info:
+            scp.create_connector().send_c_store([compressed, uncompressed])
+
+        assert not isinstance(exc_info.value, SopClassNotAcceptedError)
+        assert _get_formats(scp.received) == _get_formats([compressed])
+
+    @pytest.mark.parametrize("transfer_syntax", [RLELossless, ImplicitVRLittleEndian])
+    def test_server_that_does_not_accept_the_sop_class(
+        self, start_storage_scp, transfer_syntax: UID
+    ):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+
+        with pytest.raises(
+            SopClassNotAcceptedError, match="Archive does not accept Ultrasound Image Storage.$"
+        ):
+            scp.create_connector().send_c_store(
+                [_create_image(transfer_syntax, UltrasoundImageStorage)]
+            )
+
+        assert not scp.received
+
+    def test_uncompressed_image_with_sop_class_that_is_not_offered(self, start_storage_scp):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+
+        with pytest.raises(ValueError, match="No presentation context"):
+            scp.create_connector().send_c_store(
+                [_create_image(ImplicitVRLittleEndian, UID("1.2.3.4"))]
+            )
+
         assert scp.associations == 1
 
     @pytest.mark.parametrize("transfer_syntax", ["", "1." * 40 + "1"])
