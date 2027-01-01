@@ -12,6 +12,21 @@ import pytest
 import stamina
 from django.conf import settings
 from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.encaps import encapsulate
+from pydicom.uid import (
+    UID,
+    CTImageStorage,
+    DeflatedExplicitVRLittleEndian,
+    ExplicitVRLittleEndian,
+    ImplicitVRLittleEndian,
+    JPEG2000Lossless,
+    JPEGBaseline8Bit,
+    JPEGLosslessSV1,
+    MRImageStorage,
+    RLELossless,
+    SecondaryCaptureImageStorage,
+)
 from pynetdicom import AE, ALL_TRANSFER_SYNTAXES, evt
 from pynetdicom.sop_class import StudyRootQueryRetrieveInformationModelMove  # type: ignore
 from pynetdicom.status import Status
@@ -510,6 +525,151 @@ class TestSendCStore:
             # An empty folder: nothing to store, no error
             connector.send_c_store(Path(tmp_dir))
         association_mock.send_c_store.assert_not_called()
+
+
+class StorageScp:
+    """A real storage SCP that records what it receives."""
+
+    def __init__(self, transfer_syntaxes: list[UID]) -> None:
+        self.received: list[Dataset] = []
+        self.associations = 0
+
+        ae = AE("STORESCP")
+        for sop_class_uid in [CTImageStorage, MRImageStorage, SecondaryCaptureImageStorage]:
+            # It accepts the first of its transfer syntaxes that a context offers
+            ae.add_supported_context(sop_class_uid, transfer_syntaxes)
+        server = ae.start_server(
+            ("127.0.0.1", 0),
+            block=False,
+            evt_handlers=[
+                (evt.EVT_ACCEPTED, self._handle_accepted),
+                (evt.EVT_C_STORE, self._handle_store),
+            ],
+        )
+        assert server and server.socket
+        self.server = server
+        self.port = server.socket.getsockname()[1]
+
+    def _handle_accepted(self, event: evt.Event) -> None:
+        self.associations += 1
+
+    def _handle_store(self, event: evt.Event) -> int:
+        ds = event.dataset
+        ds.file_meta = event.file_meta
+        self.received.append(ds)
+        return 0x0000
+
+    def create_connector(self) -> DimseConnector:
+        server = DicomServerFactory.create(name="Archive", host="127.0.0.1", port=self.port)
+        return DimseConnector(server)
+
+
+@pytest.fixture
+def start_storage_scp() -> Iterator[Callable[[list[UID]], StorageScp]]:
+    scps: list[StorageScp] = []
+
+    def start(transfer_syntaxes: list[UID]) -> StorageScp:
+        scps.append(StorageScp(transfer_syntaxes))
+        return scps[-1]
+
+    yield start
+    for scp in scps:
+        scp.server.shutdown()
+
+
+def _create_image(
+    transfer_syntax: UID, sop_class_uid: UID = CTImageStorage, number: int = 1
+) -> Dataset:
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = transfer_syntax
+    ds.SOPClassUID = sop_class_uid
+    ds.SOPInstanceUID = f"1.2.3.{number}"
+    ds.StudyInstanceUID = "1.2.3"
+    pixels = bytes([number, 2, 3, 4])
+    ds.BitsAllocated = 8
+    ds.PixelData = encapsulate([pixels]) if transfer_syntax.is_compressed else pixels
+    ds["PixelData"].VR = "OB"
+    return ds
+
+
+def _get_formats(datasets: list[Dataset]) -> list[tuple[UID, UID, bytes]]:
+    return sorted((ds.SOPClassUID, ds.file_meta.TransferSyntaxUID, ds.PixelData) for ds in datasets)
+
+
+@pytest.mark.django_db
+class TestSendCompressedImages:
+    @pytest.mark.parametrize("transfer_syntax", [RLELossless, JPEG2000Lossless, JPEGLosslessSV1])
+    def test_compressed_image_is_sent_unchanged(self, start_storage_scp, transfer_syntax: UID):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+        ds = _create_image(transfer_syntax)
+
+        scp.create_connector().send_c_store([ds])
+
+        assert _get_formats(scp.received) == _get_formats([ds])
+        assert scp.associations == 1
+
+    def test_folder_with_different_formats(self, start_storage_scp, tmp_path: Path):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+        datasets = [
+            _create_image(ImplicitVRLittleEndian, number=1),
+            _create_image(RLELossless, number=2),
+            _create_image(RLELossless, number=3),
+            _create_image(JPEG2000Lossless, number=4),
+            _create_image(RLELossless, MRImageStorage, number=5),
+        ]
+        for index, ds in enumerate(datasets):
+            ds.save_as(tmp_path / f"{index}.dcm", enforce_file_format=True)
+
+        scp.create_connector().send_c_store(tmp_path)
+
+        assert _get_formats(scp.received) == _get_formats(datasets)
+        # One for the uncompressed images and at most one for each further format
+        assert scp.associations <= 4
+
+    def test_more_formats_than_fit_into_one_association(self, start_storage_scp):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+        datasets = [
+            _create_image(transfer_syntax, sop_class_uid)
+            for sop_class_uid in [CTImageStorage, MRImageStorage, SecondaryCaptureImageStorage]
+            for transfer_syntax in [
+                RLELossless,
+                JPEG2000Lossless,
+                JPEGLosslessSV1,
+                JPEGBaseline8Bit,
+            ]
+        ]
+
+        scp.create_connector().send_c_store(datasets)
+
+        assert _get_formats(scp.received) == _get_formats(datasets)
+
+    @pytest.mark.parametrize(
+        "transfer_syntax",
+        [ImplicitVRLittleEndian, ExplicitVRLittleEndian, DeflatedExplicitVRLittleEndian],
+    )
+    def test_uncompressed_image_to_server_that_prefers_compressed_ones(
+        self, start_storage_scp, transfer_syntax: UID
+    ):
+        scp = start_storage_scp([JPEG2000Lossless, ExplicitVRLittleEndian])
+        ds = _create_image(transfer_syntax)
+
+        scp.create_connector().send_c_store([ds])
+
+        assert [ds.PixelData for ds in scp.received] == [ds.PixelData]
+        assert scp.associations == 1
+
+    def test_server_that_does_not_accept_the_format(self, start_storage_scp):
+        scp = start_storage_scp([ImplicitVRLittleEndian, JPEG2000Lossless])
+
+        with pytest.raises(
+            DicomError,
+            match="Archive does not accept CT Image Storage with the transfer syntax RLE Lossless",
+        ):
+            scp.create_connector().send_c_store([_create_image(RLELossless)])
+
+        assert not scp.received
+        assert scp.associations == 1
 
 
 @pytest.mark.django_db

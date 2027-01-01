@@ -2,6 +2,7 @@ import inspect
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from functools import wraps
@@ -12,6 +13,12 @@ from typing import Literal
 from django.conf import settings
 from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
+from pydicom.uid import (
+    UID,
+    DeflatedExplicitVRLittleEndian,
+    ExplicitVRLittleEndian,
+    ImplicitVRLittleEndian,
+)
 from pynetdicom import debug_logger
 from pynetdicom._globals import (
     STATUS_FAILURE,
@@ -24,6 +31,7 @@ from pynetdicom.association import Association
 from pynetdicom.events import EVT_C_STORE, Event
 from pynetdicom.presentation import (
     BasicWorklistManagementPresentationContexts,
+    PresentationContext,
     QueryRetrievePresentationContexts,
     UnifiedProcedurePresentationContexts,
     build_role,
@@ -48,7 +56,11 @@ from ..models import DicomServer
 from ..types import DicomLogEntry
 from ..utils.dicom_dataset import QueryDataset, ResultDataset
 from ..utils.dicom_utils import has_wildcards, read_dataset
-from ..utils.presentation_contexts import StoragePresentationContexts
+from ..utils.presentation_contexts import (
+    MAX_PRESENTATION_CONTEXTS,
+    StoragePresentationContexts,
+    UncompressedStoragePresentationContexts,
+)
 from ..utils.retry_config import (
     retry_dimse_connect,
     retry_dimse_find,
@@ -61,6 +73,13 @@ logger = logging.getLogger(__name__)
 DimseService = Literal["C-FIND", "C-GET", "C-MOVE", "C-STORE"]
 
 Modifier = Callable[[Dataset], None]
+
+# pynetdicom converts between these when it sends a dataset
+CONVERTIBLE_TRANSFER_SYNTAXES = (
+    ImplicitVRLittleEndian,
+    ExplicitVRLittleEndian,
+    DeflatedExplicitVRLittleEndian,
+)
 
 
 def connect_to_server(service: DimseService):
@@ -164,6 +183,11 @@ class DimseConnector:
         self.logs: list[DicomLogEntry] = []
         self._current_service: DimseService | None = None
         self.aborted = threading.Event()
+        # The SOP class and transfer syntax of the compressed images to send. There are seldom
+        # more than a few, so that forgetting the oldest hardly ever costs another association.
+        self._compressed_formats: deque[tuple[UID, UID]] = deque(
+            maxlen=MAX_PRESENTATION_CONTEXTS - len(UncompressedStoragePresentationContexts)
+        )
 
         if settings.ENABLE_DICOM_DEBUG_LOGGER:
             debug_logger()  # Debug mode of pynetdicom
@@ -229,7 +253,9 @@ class DimseConnector:
         elif service == "C-MOVE":
             ae.requested_contexts = QueryRetrievePresentationContexts
         elif service == "C-STORE":
-            ae.requested_contexts = StoragePresentationContexts
+            ae.requested_contexts = UncompressedStoragePresentationContexts
+            for sop_class_uid, transfer_syntax_uid in self._compressed_formats:
+                ae.add_requested_context(sop_class_uid, transfer_syntax_uid)
         else:
             raise DicomError(f"Invalid DIMSE service: {service}")
 
@@ -519,10 +545,61 @@ class DimseConnector:
         guard_fired.set()
         assoc.dimse.msg_queue.put((None, None))
 
-    @retry_dimse_store
-    @connect_to_server("C-STORE")
     def send_c_store(
         self, resource: PathLike | list[Dataset], modifier: Modifier | None = None, msg_id: int = 1
+    ) -> None:
+        if isinstance(resource, list):
+            # Saves opening another association for them later
+            for ds in resource:
+                self._remember_compressed_format(ds)
+
+        self._send_c_store(resource, modifier, msg_id)
+
+    def _remember_compressed_format(self, ds: Dataset) -> tuple[UID, UID] | None:
+        """Offer the format of a compressed image in the next association.
+
+        Returns:
+            The SOP class and transfer syntax, or None if the image needs no context of its own
+        """
+        file_meta = getattr(ds, "file_meta", Dataset())
+        if "TransferSyntaxUID" not in file_meta or "SOPClassUID" not in ds:
+            return None
+        if file_meta.TransferSyntaxUID in CONVERTIBLE_TRANSFER_SYNTAXES:
+            return None
+
+        compressed_format = (ds.SOPClassUID, file_meta.TransferSyntaxUID)
+        if compressed_format not in self._compressed_formats:
+            self._compressed_formats.append(compressed_format)
+        return compressed_format
+
+    def _ensure_format_is_accepted(self, ds: Dataset) -> None:
+        """Open another association if the current one doesn't offer the format of the image."""
+        compressed_format = self._remember_compressed_format(ds)
+        if compressed_format is None:
+            return
+
+        def is_in(contexts: list[PresentationContext]) -> bool:
+            return any(
+                cx.abstract_syntax == sop_class_uid and transfer_syntax_uid in cx.transfer_syntax
+                for cx in contexts
+            )
+
+        sop_class_uid, transfer_syntax_uid = compressed_format
+        assert self.assoc
+        if not is_in(self.assoc.requestor.requested_contexts):
+            self.close_connection()
+            self.open_connection("C-STORE")
+
+        if not is_in(self.assoc.accepted_contexts):
+            raise DicomError(
+                f"{self.server} does not accept {sop_class_uid.name} "
+                f"with the transfer syntax {transfer_syntax_uid.name}."
+            )
+
+    @retry_dimse_store
+    @connect_to_server("C-STORE")
+    def _send_c_store(
+        self, resource: PathLike | list[Dataset], modifier: Modifier | None, msg_id: int
     ) -> None:
         warnings: list[str] = []
         failures: list[str] = []
@@ -532,6 +609,7 @@ class DimseConnector:
             if modifier:
                 modifier(ds)
 
+            self._ensure_format_is_accepted(ds)
             assert self.assoc and self.assoc.is_alive()
             status = self.assoc.send_c_store(ds, msg_id)
 
