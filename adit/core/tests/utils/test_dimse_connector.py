@@ -30,10 +30,7 @@ from pydicom.uid import (
     UltrasoundImageStorage,
 )
 from pynetdicom import AE, ALL_TRANSFER_SYNTAXES, evt
-from pynetdicom.sop_class import (
-    StudyRootQueryRetrieveInformationModelMove,  # pyright: ignore
-    Verification,  # pyright: ignore
-)
+from pynetdicom.sop_class import StudyRootQueryRetrieveInformationModelMove  # type: ignore
 from pynetdicom.status import Status
 from pynetdicom.transport import ThreadedAssociationServer
 
@@ -543,7 +540,6 @@ class StorageScp:
         self.on_association: Callable[[], None] = lambda: None
 
         ae = AE("STORESCP")
-        ae.add_supported_context(Verification)
         for sop_class_uid in [CTImageStorage, MRImageStorage, SecondaryCaptureImageStorage]:
             # It accepts the first of its transfer syntaxes that a context offers
             ae.add_supported_context(sop_class_uid, transfer_syntaxes)
@@ -704,6 +700,23 @@ class TestSendCompressedImages:
 
         assert not isinstance(exc_info.value, SopClassNotAcceptedError)
         assert not scp.received
+        assert scp.associations == 1
+
+    @pytest.mark.parametrize(
+        "transfer_syntax, sop_class_uid",
+        [(UID(""), CTImageStorage), (ImplicitVRLittleEndian, UID("1.2.3.4"))],
+    )
+    def test_format_that_is_not_offered_to_server_that_only_accepts_compressed_images(
+        self, start_storage_scp, transfer_syntax: UID, sop_class_uid: UID
+    ):
+        scp = start_storage_scp([JPEGBaseline8Bit])
+        ds = _create_image(ImplicitVRLittleEndian, sop_class_uid)
+        ds.file_meta.TransferSyntaxUID = transfer_syntax
+
+        with pytest.raises(FormatNotAcceptedError, match="any of the offered image formats"):
+            scp.create_connector().send_c_store([ds])
+
+        assert scp.associations == 1
 
     @pytest.mark.parametrize("transfer_syntax", [RLELossless, ImplicitVRLittleEndian])
     def test_server_that_does_not_accept_the_sop_class(

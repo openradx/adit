@@ -43,7 +43,6 @@ from pynetdicom.sop_class import (
     StudyRootQueryRetrieveInformationModelFind,  # pyright: ignore
     StudyRootQueryRetrieveInformationModelGet,  # pyright: ignore
     StudyRootQueryRetrieveInformationModelMove,  # pyright: ignore
-    Verification,  # pyright: ignore
 )
 from pynetdicom.status import code_to_category
 
@@ -191,9 +190,8 @@ class DimseConnector:
         self.aborted = threading.Event()
         # The SOP class and transfer syntax of the compressed images to send. There are seldom
         # more than a few, so that forgetting the oldest hardly ever costs another association.
-        # One context is left for the verification.
         self._compressed_formats: deque[tuple[UID, UID]] = deque(
-            maxlen=MAX_PRESENTATION_CONTEXTS - len(UncompressedStoragePresentationContexts) - 1
+            maxlen=MAX_PRESENTATION_CONTEXTS - len(UncompressedStoragePresentationContexts)
         )
 
         if settings.ENABLE_DICOM_DEBUG_LOGGER:
@@ -261,9 +259,6 @@ class DimseConnector:
             ae.requested_contexts = QueryRetrievePresentationContexts
         elif service == "C-STORE":
             ae.requested_contexts = UncompressedStoragePresentationContexts
-            # An association without any accepted context is aborted. With this one it stays open
-            # if the server accepts none of the image formats offered so far.
-            ae.add_requested_context(Verification)
             for sop_class_uid, transfer_syntax_uid in self._compressed_formats:
                 ae.add_requested_context(sop_class_uid, transfer_syntax_uid)
         else:
@@ -277,7 +272,11 @@ class DimseConnector:
         )
 
         if not self.assoc.is_established:
-            raise RetriableDicomError(f"Could not connect to {self.server}.")
+            # pynetdicom aborts an association without any accepted context. When sending images,
+            # the server may still accept the format of an image that wasn't offered yet.
+            is_rejected = self.assoc.rejected_contexts and not self.assoc.accepted_contexts
+            if service != "C-STORE" or not is_rejected:
+                raise RetriableDicomError(f"Could not connect to {self.server}.")
 
         if service == "C-GET":
             rejected = []
@@ -643,7 +642,12 @@ class DimseConnector:
                 modifier(ds)
 
             self._ensure_format_is_accepted(ds)
-            assert self.assoc and self.assoc.is_alive()
+            assert self.assoc
+            if not self.assoc.accepted_contexts:
+                raise FormatNotAcceptedError(
+                    f"{self.server} does not accept any of the offered image formats."
+                )
+            assert self.assoc.is_alive()
             status = self.assoc.send_c_store(ds, msg_id)
 
             if not status:
