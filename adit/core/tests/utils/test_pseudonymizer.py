@@ -162,6 +162,14 @@ class TestPseudonymizer:
         assert str(ds.get("InstitutionName", "")) != "Secret Hospital"
         assert str(ds.get("InstitutionAddress", "")) != "456 Hospital Road"
 
+    def test_trailing_padding_is_removed(self, pseudonymizer: Pseudonymizer):
+        ds = create_base_dataset()
+        ds.DataSetTrailingPadding = b"Doe^Jane"
+
+        pseudonymizer.pseudonymize(ds, "PSEUDO")
+
+        assert "DataSetTrailingPadding" not in ds
+
     def test_pseudonymize_regenerates_instance_uids(self, pseudonymizer: Pseudonymizer):
         """Study/Series/SOP UIDs are regenerated so the output can't be linked by original UID."""
         ds = create_base_dataset()
@@ -410,17 +418,17 @@ class TestAdmissionAndIssuers:
         assert ds.AdmissionID == pseudonymize("ADMISSION-1").AdmissionID
         assert ds.AdmissionID != pseudonymize("ADMISSION-2").AdmissionID
 
-    def test_issuers_are_removed(self, pseudonymizer: Pseudonymizer):
+    def test_unwanted_elements_are_removed(self, pseudonymizer: Pseudonymizer):
         issuer = Dataset()
         issuer.LocalNamespaceEntityID = "Example Hospital"
+        values = {"SQ": [issuer], "OB": b"Example Hospital"}
         ds = create_base_dataset()
         item = Dataset()
         for dataset in [ds, item]:
             for keyword in REMOVED_ELEMENTS:
                 tag = tag_for_keyword(keyword)
                 assert tag is not None
-                is_sequence = dictionary_VR(tag) == "SQ"
-                setattr(dataset, keyword, [issuer] if is_sequence else "Example Hospital")
+                setattr(dataset, keyword, values.get(dictionary_VR(tag), "Example Hospital"))
         ds.RequestAttributesSequence = [item]
 
         pseudonymizer.pseudonymize(ds, "PSEUDO")

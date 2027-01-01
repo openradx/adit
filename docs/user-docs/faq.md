@@ -26,7 +26,7 @@ A: ADIT anonymizes standard identifying tags including:
 - Accession Number, Admission ID, Service Episode ID
 - Other tags according to DICOM anonymization profiles
 
-Tags that name who issued an ID (e.g. Issuer of Admission ID) are removed, as they can name the hospital.
+Tags that name who issued an ID (e.g. Issuer of Admission ID) are removed, as they can name the hospital. The padding at the end of a file (Data Set Trailing Padding) is removed, too, as it can contain anything.
 
 Private tags are removed, too, as vendors can store anything in them, including names and IDs. Only a few technical values are kept, without which the images can't be interpreted correctly:
 

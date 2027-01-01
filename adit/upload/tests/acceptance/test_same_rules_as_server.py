@@ -180,6 +180,7 @@ def create_datasets() -> dict[str, Dataset]:
     add_all_elements(item)
     all_elements.RequestAttributesSequence = [item]
     add_all_elements(all_elements)
+    all_elements.DataSetTrailingPadding = b"Doe^Jane"
     datasets["all_elements"] = all_elements
 
     for name, transfer_syntax in [
