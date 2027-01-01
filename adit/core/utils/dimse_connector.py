@@ -49,6 +49,7 @@ from pynetdicom.status import code_to_category
 from ..errors import (
     AssociationLostError,
     DicomError,
+    FormatNotAcceptedError,
     OperationAbortedError,
     RetriableDicomError,
 )
@@ -564,10 +565,14 @@ class DimseConnector:
         file_meta = getattr(ds, "file_meta", Dataset())
         if "TransferSyntaxUID" not in file_meta or "SOPClassUID" not in ds:
             return None
+        compressed_format = (ds.SOPClassUID, file_meta.TransferSyntaxUID)
         if file_meta.TransferSyntaxUID in CONVERTIBLE_TRANSFER_SYNTAXES:
             return None
+        if not all(isinstance(uid, UID) and uid.is_valid for uid in compressed_format):
+            # No association could be opened anymore with an invalid UID. Without it, only
+            # sending this image fails. An empty UID in a file is read as str, not as UID.
+            return None
 
-        compressed_format = (ds.SOPClassUID, file_meta.TransferSyntaxUID)
         if compressed_format not in self._compressed_formats:
             self._compressed_formats.append(compressed_format)
         return compressed_format
@@ -589,9 +594,11 @@ class DimseConnector:
         if not is_in(self.assoc.requestor.requested_contexts):
             self.close_connection()
             self.open_connection("C-STORE")
+            # It may have been aborted while the connection was opened
+            self.raise_if_aborted()
 
         if not is_in(self.assoc.accepted_contexts):
-            raise DicomError(
+            raise FormatNotAcceptedError(
                 f"{self.server} does not accept {sop_class_uid.name} "
                 f"with the transfer syntax {transfer_syntax_uid.name}."
             )

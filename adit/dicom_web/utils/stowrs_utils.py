@@ -5,7 +5,7 @@ from django.urls import reverse
 from django.utils import timezone
 from pydicom import Dataset, Sequence
 
-from adit.core.errors import DicomError, RetriableDicomError
+from adit.core.errors import DicomError, FormatNotAcceptedError, RetriableDicomError
 from adit.core.models import DicomServer
 from adit.core.utils.dicom_operator import DicomOperator
 
@@ -36,6 +36,10 @@ async def stow_store(dest_server: DicomServer, ds: Dataset) -> tuple[Dataset, bo
         )
         result_ds.OriginalAttributesSequence = original_attributes
         return result_ds, False
+    except FormatNotAcceptedError as err:
+        logger.error("Failed to upload dataset %s: %s", ds.SOPInstanceUID, err)
+        # Only concerns this instance, the others of the request may have another format
+        result_ds.FailureReason = 0xC122  # Referenced Transfer Syntax not supported
     except RetriableDicomError as err:
         logger.exception(err)
         raise ServiceUnavailableApiError(str(err))

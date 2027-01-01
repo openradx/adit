@@ -3,6 +3,7 @@
 import tempfile
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
@@ -35,6 +36,7 @@ from pynetdicom.transport import ThreadedAssociationServer
 from adit.core.errors import (
     AssociationLostError,
     DicomError,
+    FormatNotAcceptedError,
     OperationAbortedError,
     RetriableDicomError,
 )
@@ -533,6 +535,7 @@ class StorageScp:
     def __init__(self, transfer_syntaxes: list[UID]) -> None:
         self.received: list[Dataset] = []
         self.associations = 0
+        self.on_association: Callable[[], None] = lambda: None
 
         ae = AE("STORESCP")
         for sop_class_uid in [CTImageStorage, MRImageStorage, SecondaryCaptureImageStorage]:
@@ -542,7 +545,8 @@ class StorageScp:
             ("127.0.0.1", 0),
             block=False,
             evt_handlers=[
-                (evt.EVT_ACCEPTED, self._handle_accepted),
+                # Unlike EVT_ACCEPTED, this is triggered before the other side gets the answer
+                (evt.EVT_REQUESTED, self._handle_requested),
                 (evt.EVT_C_STORE, self._handle_store),
             ],
         )
@@ -550,8 +554,9 @@ class StorageScp:
         self.server = server
         self.port = server.socket.getsockname()[1]
 
-    def _handle_accepted(self, event: evt.Event) -> None:
+    def _handle_requested(self, event: evt.Event) -> None:
         self.associations += 1
+        self.on_association()
 
     def _handle_store(self, event: evt.Event) -> int:
         ds = event.dataset
@@ -663,13 +668,65 @@ class TestSendCompressedImages:
         scp = start_storage_scp([ImplicitVRLittleEndian, JPEG2000Lossless])
 
         with pytest.raises(
-            DicomError,
+            FormatNotAcceptedError,
             match="Archive does not accept CT Image Storage with the transfer syntax RLE Lossless",
         ):
             scp.create_connector().send_c_store([_create_image(RLELossless)])
 
         assert not scp.received
         assert scp.associations == 1
+
+    @pytest.mark.parametrize("transfer_syntax", ["", "1." * 40 + "1"])
+    def test_invalid_transfer_syntax_does_not_break_later_sends(
+        self, start_storage_scp, transfer_syntax: str
+    ):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+        connector = scp.create_connector()
+        invalid, valid = _create_image(RLELossless), _create_image(RLELossless)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            invalid.file_meta.TransferSyntaxUID = UID(transfer_syntax)
+
+        with pytest.raises(ValueError):
+            connector.send_c_store([invalid])
+        connector.send_c_store([valid])
+
+        assert _get_formats(scp.received) == _get_formats([valid])
+
+    @pytest.mark.parametrize("sop_class_uid", ["", [CTImageStorage, MRImageStorage]])
+    def test_file_with_invalid_sop_class_does_not_break_later_sends(
+        self, start_storage_scp, tmp_path: Path, sop_class_uid: str | list[UID]
+    ):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+        connector = scp.create_connector()
+        invalid, valid = _create_image(RLELossless), _create_image(RLELossless)
+        invalid.SOPClassUID = sop_class_uid
+        invalid.save_as(tmp_path / "invalid.dcm")
+
+        with pytest.raises((ValueError, TypeError)):
+            connector.send_c_store(tmp_path)
+        connector.send_c_store([valid])
+
+        assert _get_formats(scp.received) == _get_formats([valid])
+
+    def test_abort_while_offering_another_format(self, start_storage_scp, tmp_path: Path):
+        scp = start_storage_scp(ALL_TRANSFER_SYNTAXES)
+        connector = scp.create_connector()
+        for index in range(2):
+            ds = _create_image(RLELossless, number=index)
+            ds.save_as(tmp_path / f"{index}.dcm", enforce_file_format=True)
+
+        def abort_second_association() -> None:
+            if scp.associations == 2:
+                connector.abort()
+
+        scp.on_association = abort_second_association
+
+        with pytest.raises(OperationAbortedError):
+            connector.send_c_store(tmp_path)
+
+        assert not scp.received
+        assert scp.associations == 2
 
 
 @pytest.mark.django_db
