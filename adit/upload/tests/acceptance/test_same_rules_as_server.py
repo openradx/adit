@@ -69,6 +69,10 @@ def upload(
     server = DicomServerFactory.create(name="Test Server")
     grant_access(group, server, destination=True)
 
+    # With a random seed, a shift could be a multiple of 24 hours, which keeps all times, or
+    # the birth date could be shifted like the other dates
+    monkeypatch.setattr("adit.upload.views.derive_anonymizer_seed", lambda *_: "seed")
+
     received: list[Dataset] = []
     monkeypatch.setattr(
         DicomOperator, "upload_images", lambda _, datasets: received.extend(datasets)
@@ -278,11 +282,7 @@ def test_upload_treats_elements_like_server(upload, tmp_path: Path):
 @pytest.mark.acceptance
 @pytest.mark.order("last")
 @pytest.mark.django_db(transaction=True)
-def test_birth_date_is_shifted_independently_of_other_dates(
-    upload, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    # With a random seed, both shifts could be the same by chance
-    monkeypatch.setattr("adit.upload.views.derive_anonymizer_seed", lambda *_: "seed")
+def test_birth_date_is_shifted_independently_of_other_dates(upload, tmp_path: Path):
     save_dataset(create_structured_report(), tmp_path, "report.dcm")
 
     ds = upload(tmp_path)["report.dcm"]
