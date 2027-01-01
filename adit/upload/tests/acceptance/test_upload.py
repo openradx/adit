@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from adit_radis_shared.common.utils.testing_helpers import (
     add_user_to_group,
@@ -6,8 +8,12 @@ from adit_radis_shared.common.utils.testing_helpers import (
 )
 from faker import Faker
 from playwright.sync_api import Page, expect
+from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian, MRImageStorage
 from pytest_django.live_server_helper import LiveServer
 
+from adit.core.factories import DicomServerFactory
 from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.dicom_dataset import QueryDataset
 from adit.core.utils.dicom_operator import DicomOperator
@@ -278,3 +284,54 @@ def test_same_pseudonymized_values_after_new_login(live_server: LiveServer, page
 
     assert uploads[0]
     assert uploads[0] == uploads[1]
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "keyword, values, result",
+    [
+        ("PatientID", ["", ""], "Upload Successful!"),
+        ("PatientID", ["1001", ""], "Upload refused"),
+        ("PatientID", ["1001", "1002"], "Upload refused"),
+        ("PatientBirthDate", ["", ""], "Upload Successful!"),
+        ("PatientBirthDate", ["19700315", ""], "Upload refused"),
+        ("PatientBirthDate", ["19700315", "19700316"], "Upload refused"),
+    ],
+)
+def test_only_files_of_one_patient_are_accepted(
+    live_server: LiveServer,
+    page: Page,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keyword: str,
+    values: list[str],
+    result: str,
+):
+    user = create_and_login_example_user(page, live_server.url)
+    group = create_upload_group()
+    add_user_to_group(user, group)
+    server = DicomServerFactory.create(name="Test Server")
+    grant_access(group, server, destination=True)
+    monkeypatch.setattr(DicomOperator, "upload_images", lambda *_: None)
+
+    for index, value in enumerate(values):
+        ds = Dataset()
+        ds.file_meta = FileMetaDataset()
+        ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds.SOPClassUID = MRImageStorage
+        ds.SOPInstanceUID = f"1.2.3.{index}"
+        ds.PatientID = "1001"
+        ds.PatientName = "Doe^Jane"
+        ds.PatientBirthDate = "19700315"
+        setattr(ds, keyword, value)
+        ds.save_as(tmp_path / f"{index}.dcm", enforce_file_format=True)
+
+    page.goto(live_server.url + "/upload/jobs/new")
+    page.get_by_label("Destination").select_option(label="DICOM Server Test Server")
+    page.get_by_label("Pseudonym").fill("Test pseudonym")
+    page.get_by_label("Choose a directory").set_input_files(files=[tmp_path])
+    page.locator("button#uploadButton").click()
+
+    expect(page.locator("p#uploadCompleteText")).to_contain_text(result)

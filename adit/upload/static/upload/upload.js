@@ -296,14 +296,19 @@ function UploadJobForm(formEl) {
         const patIDTagNumber = "00100020";
         const patNameTagNumber = "00100010";
         const patBirthdateTagNumber = "00100030";
+        const pixelDataTagNumber = "7FE00010";
 
         const dcm = dcmjs.data.DicomMessage.readFile(set, {
           ignoreErrors: true,
+          // Not needed here, and slow to read if there are many compressed frames
+          untilTag: pixelDataTagNumber,
         });
 
-        const patientID = dcm.dict[patIDTagNumber]?.Value[0];
-        if (patientID != null) {
-          patientIDs.add(patientID);
+        // Empty IDs and birth dates, which dcmjs reads as elements without a value, count, too:
+        // If all files have them, they are accepted, but not together with other ones.
+        const patientID = dcm.dict[patIDTagNumber];
+        if (patientID) {
+          patientIDs.add(patientID.Value[0] ?? "");
         }
 
         const patientName = dcm.dict[patNameTagNumber]?.Value[0]?.Alphabetic;
@@ -311,9 +316,9 @@ function UploadJobForm(formEl) {
           patientNames.add(patientName);
         }
 
-        const patientBirthdate = dcm.dict[patBirthdateTagNumber]?.Value[0];
-        if (patientBirthdate != null) {
-          patientBirthdates.add(patientBirthdate);
+        const patientBirthdate = dcm.dict[patBirthdateTagNumber];
+        if (patientBirthdate) {
+          patientBirthdates.add(patientBirthdate.Value[0] ?? "");
         }
       }
 
