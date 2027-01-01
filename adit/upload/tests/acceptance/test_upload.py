@@ -10,7 +10,8 @@ from faker import Faker
 from playwright.sync_api import Page, expect
 from pydicom import Dataset
 from pydicom.dataset import FileMetaDataset
-from pydicom.uid import ExplicitVRLittleEndian, MRImageStorage
+from pydicom.encaps import encapsulate, generate_frames
+from pydicom.uid import ExplicitVRLittleEndian, JPEG2000Lossless, MRImageStorage
 from pytest_django.live_server_helper import LiveServer
 
 from adit.core.factories import DicomServerFactory
@@ -335,3 +336,56 @@ def test_only_files_of_one_patient_are_accepted(
     page.locator("button#uploadButton").click()
 
     expect(page.locator("p#uploadCompleteText")).to_contain_text(result)
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_compressed_frames_are_uploaded_without_copying_the_file_for_each(
+    live_server: LiveServer, page: Page, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    user = create_and_login_example_user(page, live_server.url)
+    group = create_upload_group()
+    add_user_to_group(user, group)
+    server = DicomServerFactory.create(name="Test Server")
+    grant_access(group, server, destination=True)
+    received: list[Dataset] = []
+    monkeypatch.setattr(
+        DicomOperator, "upload_images", lambda _, datasets: received.extend(datasets)
+    )
+
+    frames = [bytes([index]) * 1000 for index in range(100)]
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = JPEG2000Lossless
+    ds.SOPClassUID = MRImageStorage
+    ds.SOPInstanceUID = "1.2.3.4"
+    ds.PatientID = "1001"
+    ds.PatientName = "Doe^Jane"
+    ds.PatientBirthDate = "19700315"
+    ds.NumberOfFrames = len(frames)
+    # Only with an offset table does dcmjs read each frame from the data of the whole file
+    ds.PixelData = encapsulate(frames, has_bot=True)
+    ds["PixelData"].VR = "OB"
+    file = tmp_path / "multi_frame.dcm"
+    ds.save_as(file, enforce_file_format=True)
+
+    page.add_init_script("""
+        window.copiedBytes = 0;
+        const slice = ArrayBuffer.prototype.slice;
+        ArrayBuffer.prototype.slice = function (...args) {
+            const copy = slice.apply(this, args);
+            window.copiedBytes += copy.byteLength;
+            return copy;
+        };
+    """)
+    page.goto(live_server.url + "/upload/jobs/new")
+    page.get_by_label("Destination").select_option(label="DICOM Server Test Server")
+    page.get_by_label("Pseudonym").fill("Test pseudonym")
+    page.get_by_label("Choose a directory").set_input_files(files=[tmp_path])
+    page.locator("button#uploadButton").click()
+    expect(page.locator("p#uploadCompleteText")).to_contain_text("Upload Successful!")
+
+    assert len(received) == 1
+    assert list(generate_frames(received[0].PixelData, number_of_frames=len(frames))) == frames
+    assert page.evaluate("window.copiedBytes") < 10 * file.stat().st_size

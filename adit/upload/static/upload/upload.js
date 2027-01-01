@@ -2,6 +2,18 @@
 
 // Keep those variables in sync with the ones in the Django view
 const UPLOAD_DESTINATION = "upload_destination";
+
+// dcmjs gets the data of the file from here for each frame of a compressed image, and would copy
+// the whole file each time. That blocks the page for seconds if there are many frames.
+// Remove this when https://github.com/dcmjs-org/dcmjs/issues/710 is fixed.
+Object.defineProperty(dcmjs.data.ReadBufferStream.prototype, "buffer", {
+  get() {
+    const [buffer, ...others] = this.view.buffers;
+    const isWholeFile = others.length === 0 && buffer?.byteLength === this.size;
+    return isWholeFile ? buffer : this.getBuffer();
+  },
+});
+
 /**
  * Alpine.js component for the selective transfer job form.
  * @param {HTMLElement} formEl
@@ -300,7 +312,7 @@ function UploadJobForm(formEl) {
 
         const dcm = dcmjs.data.DicomMessage.readFile(set, {
           ignoreErrors: true,
-          // Not needed here, and slow to read if there are many compressed frames
+          // Not needed here, and by far the largest part of the file
           untilTag: pixelDataTagNumber,
         });
 
