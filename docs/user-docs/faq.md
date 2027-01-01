@@ -40,7 +40,7 @@ The DICOM Upload removes all private tags. It does not change the Admission ID, 
 
 **Q: Why are values missing when I convert pseudonymized DICOM files to NIfTI myself?**
 
-A: Conversion tools such as dcm2niix also read private tags that ADIT removes, above all the CSA headers of Siemens MR images. Without them, the phase encoding direction or the echo spacing can be missing, and the slice order can be reversed (together with the orientation in the header, so that the image is still correct). If you need these values, let ADIT do the conversion with the option **Convert to NIfTI**. It then uses all private tags for the conversion, but only stores the resulting files.
+A: Conversion tools such as dcm2niix also read private tags that ADIT removes, above all the CSA headers of Siemens MR images. Without them, the phase encoding direction or the echo spacing can be missing, and the slice order can be reversed (together with the orientation in the header, so that the image is still correct). If you need these values, let ADIT do the conversion with the option **Convert to NIfTI**. It then uses all private tags for the conversion, but only stores the resulting files. This needs a folder as the destination. In a Selective Transfer, also leave the **Archive password** empty, as a protected archive always contains DICOM files.
 
 **Q: Which dates are preserved during anonymization?**
 
