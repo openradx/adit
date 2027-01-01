@@ -43,6 +43,7 @@ from pynetdicom.sop_class import (
     StudyRootQueryRetrieveInformationModelFind,  # pyright: ignore
     StudyRootQueryRetrieveInformationModelGet,  # pyright: ignore
     StudyRootQueryRetrieveInformationModelMove,  # pyright: ignore
+    Verification,  # pyright: ignore
 )
 from pynetdicom.status import code_to_category
 
@@ -190,8 +191,9 @@ class DimseConnector:
         self.aborted = threading.Event()
         # The SOP class and transfer syntax of the compressed images to send. There are seldom
         # more than a few, so that forgetting the oldest hardly ever costs another association.
+        # One context is left for the verification.
         self._compressed_formats: deque[tuple[UID, UID]] = deque(
-            maxlen=MAX_PRESENTATION_CONTEXTS - len(UncompressedStoragePresentationContexts)
+            maxlen=MAX_PRESENTATION_CONTEXTS - len(UncompressedStoragePresentationContexts) - 1
         )
 
         if settings.ENABLE_DICOM_DEBUG_LOGGER:
@@ -259,6 +261,9 @@ class DimseConnector:
             ae.requested_contexts = QueryRetrievePresentationContexts
         elif service == "C-STORE":
             ae.requested_contexts = UncompressedStoragePresentationContexts
+            # An association without any accepted context is aborted. With this one it stays open
+            # if the server accepts none of the image formats offered so far.
+            ae.add_requested_context(Verification)
             for sop_class_uid, transfer_syntax_uid in self._compressed_formats:
                 ae.add_requested_context(sop_class_uid, transfer_syntax_uid)
         else:

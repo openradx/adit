@@ -30,7 +30,10 @@ from pydicom.uid import (
     UltrasoundImageStorage,
 )
 from pynetdicom import AE, ALL_TRANSFER_SYNTAXES, evt
-from pynetdicom.sop_class import StudyRootQueryRetrieveInformationModelMove  # type: ignore
+from pynetdicom.sop_class import (
+    StudyRootQueryRetrieveInformationModelMove,  # pyright: ignore
+    Verification,  # pyright: ignore
+)
 from pynetdicom.status import Status
 from pynetdicom.transport import ThreadedAssociationServer
 
@@ -540,6 +543,7 @@ class StorageScp:
         self.on_association: Callable[[], None] = lambda: None
 
         ae = AE("STORESCP")
+        ae.add_supported_context(Verification)
         for sop_class_uid in [CTImageStorage, MRImageStorage, SecondaryCaptureImageStorage]:
             # It accepts the first of its transfer syntaxes that a context offers
             ae.add_supported_context(sop_class_uid, transfer_syntaxes)
@@ -678,18 +682,28 @@ class TestSendCompressedImages:
         assert not scp.received
         assert scp.associations == 1
 
-    def test_server_that_does_not_accept_uncompressed_images(self, start_storage_scp):
-        scp = start_storage_scp([RLELossless])
-        compressed = _create_image(RLELossless, number=1)
-        uncompressed = _create_image(ExplicitVRLittleEndian, number=2)
+    def test_folder_to_server_that_only_accepts_compressed_images(
+        self, start_storage_scp, tmp_path: Path
+    ):
+        scp = start_storage_scp([JPEGBaseline8Bit])
+        ds = _create_image(JPEGBaseline8Bit)
+        ds.save_as(tmp_path / "image.dcm", enforce_file_format=True)
 
-        with pytest.raises(
-            FormatNotAcceptedError, match="with the transfer syntax Explicit VR Little Endian"
-        ) as exc_info:
-            scp.create_connector().send_c_store([compressed, uncompressed])
+        scp.create_connector().send_c_store(tmp_path)
+
+        assert _get_formats(scp.received) == _get_formats([ds])
+
+    @pytest.mark.parametrize("transfer_syntax", [RLELossless, ExplicitVRLittleEndian])
+    def test_other_format_to_server_that_only_accepts_compressed_images(
+        self, start_storage_scp, transfer_syntax: UID
+    ):
+        scp = start_storage_scp([JPEGBaseline8Bit])
+
+        with pytest.raises(FormatNotAcceptedError, match=transfer_syntax.name) as exc_info:
+            scp.create_connector().send_c_store([_create_image(transfer_syntax)])
 
         assert not isinstance(exc_info.value, SopClassNotAcceptedError)
-        assert _get_formats(scp.received) == _get_formats([compressed])
+        assert not scp.received
 
     @pytest.mark.parametrize("transfer_syntax", [RLELossless, ImplicitVRLittleEndian])
     def test_server_that_does_not_accept_the_sop_class(
