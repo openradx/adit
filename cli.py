@@ -67,11 +67,11 @@ def copy_statics():
             target_file = os.path.join(target_folder, filename)
             shutil.copy(file, target_file)
 
-    for file in glob("node_modules/dcmjs/build/dcmjs.js*"):
+    for file in glob("node_modules/dcmjs/dist/dcmjs.js*"):
         copy_file(file)
     for file in glob("node_modules/dicomweb-client/build/dicomweb-client.js*"):
         copy_file(file)
-    for file in glob("node_modules/dicom-web-anonymizer/dist/dicom-web-anonymizer.*"):
+    for file in glob("node_modules/@openradx/dicom-anonymizer/dist/dicom-anonymizer.js*"):
         copy_file(file)
 
     print("Done.")

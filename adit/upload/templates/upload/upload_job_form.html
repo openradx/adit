@@ -5,6 +5,7 @@
         as otherwise the submit button values are not in the sent form data.
         https://github.com/bigskysoftware/htmx/issues/1337
 -->
+    {{ anonymizer_rules|json_script:"anonymizer-rules" }}
     <div x-data="UploadJobForm($el)" x-cloak>
         <div id="form_page">{% include "upload/_upload_job_form.html" %}</div>
         <div id="form_rest">

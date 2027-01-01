@@ -129,7 +129,7 @@ function UploadJobForm(formEl) {
           const checker = await this.isValidSeries(files);
 
           if (checker) {
-            const anon = this.createAnonymizer(seed);
+            const anon = createUploadAnonymizer(seed, getAnonymizerRules());
 
             this.buttonVisible = false;
             this.stopUploadVar = false;
@@ -148,6 +148,10 @@ function UploadJobForm(formEl) {
               const dicomData = dcmjs.data.DicomMessage.readFile(set, {
                 ignoreErrors: true,
               });
+              // dcmjs writes all text as UTF-8, but only corrects an existing character set
+              if (!dicomData.dict["00080005"]?.Value?.[0]) {
+                dicomData.upsertTag("00080005", "CS", ["ISO_IR 192"]);
+              }
               await anon.anonymize(dicomData);
               dicomData.upsertTag("00100020", "LO", [pseudonym]); // replace PatientID
               dicomData.upsertTag("00100010", "PN", [
@@ -237,14 +241,6 @@ function UploadJobForm(formEl) {
       }, 5000);
     },
 
-    createAnonymizer: function (seed) {
-      // Without a seed the anonymizer would silently use a random one
-      if (!seed) {
-        throw new Error("Anonymizer seed must not be empty");
-      }
-      return new Anonymizer({ seed });
-    },
-
     traverseDirectory: async function (item, files) {
       if (item.isFile) {
         const file = await new Promise((resolve, reject) => {
@@ -330,6 +326,9 @@ function UploadJobForm(formEl) {
     },
   };
 }
+
+const getAnonymizerRules = () =>
+  JSON.parse(document.getElementById("anonymizer-rules").textContent);
 
 const uploadData = async (data) => {
   const formData = new FormData();

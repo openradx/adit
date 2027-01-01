@@ -73,7 +73,7 @@ Version floors are from `pyproject.toml`; the exact resolved version is in `uv.l
 - **batch_transfer/**: Bulk transfer of studies between servers via Excel upload. Models: `BatchTransferSettings`, `BatchTransferJob`, `BatchTransferTask`.
 - **mass_transfer/**: Bulk export of a date range from one server, partitioned (daily/weekly) into one task per partition. Series are discovered with JSON include/exclude filters (`FilterSpec`: modality, institution, study/series description, series number, age), optionally pseudonymized, and exported to a folder (converted to NIfTI) or to a server. Tasks run on the `mass_transfer` queue; `queue_mass_transfer_tasks` fans them out from the `default` queue. On the final attempt a failing series is logged and skipped instead of failing the partition. Models: `MassTransferSettings`, `MassTransferJob`, `MassTransferTask`, `MassTransferVolume`.
 - **dicom_explorer/**: Browse DICOM servers and their studies/series interactively. Models: `DicomExplorerSettings`, `PermissionSupport`.
-- **upload/**: Web portal for uploading DICOM files with client-side pseudonymization using dcmjs and dicom-web-anonymizer. Models: `UploadSettings`.
+- **upload/**: Web portal for uploading DICOM files with client-side pseudonymization using dcmjs and `@openradx/dicom-anonymizer`. Models: `UploadSettings`.
 - **dicom_web/**: DICOMweb REST API endpoints - QIDO-RS (query), WADO-RS (retrieve, plus `.../nifti` endpoints that return studies/series/images converted to NIfTI), STOW-RS (store). Models: `DicomWebSettings`, `APIUsage`.
 
 ### Job/Task Processing Model
@@ -147,7 +147,7 @@ High-level abstraction layers for PACS communication:
 - **DicomWebConnector**: DICOMweb REST API via dicomweb-client
 - **FileTransmitClient**: Inter-container TCP file transfer for C-MOVE operations
 - **StoreScp** (`store_scp.py`): C-STORE SCP server, run by `./manage.py receiver` in the receiver container
-- **Pseudonymizer**: DICOM anonymization/pseudonymization using dicognito. The library of the DICOM Upload follows dicognito, so whatever ADIT does differently belongs into element handlers in ADIT, with the same rules on the server (`pseudonymizer.py`) and in the browser (`adit/upload/static/upload/upload.js`)
+- **Pseudonymizer**: DICOM anonymization/pseudonymization using dicognito. The library of the DICOM Upload follows dicognito, so whatever ADIT does differently belongs into element handlers in ADIT, with the same rules on the server (`pseudonymizer.py`) and in the browser (`adit/upload/static/upload/anonymizer.js`, which gets the lists of tags from the server). `adit/upload/tests/acceptance/test_same_rules_as_server.py` compares both
 
 Data modification pattern: download to temp folder -> transform (pseudonymize) -> upload to destination
 
