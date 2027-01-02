@@ -54,6 +54,7 @@ class SelectiveTransferJobForm(forms.ModelForm):
             "trial_protocol_name",
             "pseudonym",
             "archive_password",
+            "archive_format",
             "send_finished_mail",
             "convert_to_nifti",
             "patient_id",
@@ -71,6 +72,12 @@ class SelectiveTransferJobForm(forms.ModelForm):
         }
         help_texts = {
             "urgent": ("Prioritize this transfer job."),
+            "archive_format": (
+                "A ZIP file can be opened without additional software, but its encryption is easy "
+                "to break and its folder names (with the pseudonym or patient ID) are readable "
+                "without the password. Use 7z if the data leaves the hospital. To open it, a "
+                "program such as 7-Zip is needed."
+            ),
         }
 
     def __init__(self, *args, **kwargs):
@@ -82,6 +89,8 @@ class SelectiveTransferJobForm(forms.ModelForm):
 
         if not self.user.has_perm("selective_transfer.can_process_urgently"):
             del self.fields["urgent"]
+
+        self.fields["archive_format"].required = False
 
         self.fields["source"] = DicomNodeChoiceField("source", self.user)
         self.fields["destination"] = DicomNodeChoiceField("destination", self.user)
@@ -110,6 +119,9 @@ class SelectiveTransferJobForm(forms.ModelForm):
                 raise ValidationError(_("This field is required."))
         return pseudonym
 
+    def clean_archive_format(self):
+        return self.cleaned_data["archive_format"] or SelectiveTransferJob.ArchiveFormat.ZIP
+
     def clean_patient_name(self):
         patient_name: str = self.cleaned_data["patient_name"]
         return person_name_to_dicom(patient_name, add_wildcards=True)
@@ -128,6 +140,7 @@ class SelectiveTransferJobForm(forms.ModelForm):
         destination: DicomNode | None = self.cleaned_data.get("destination")
         if not destination or destination.node_type != DicomNode.NodeType.FOLDER:
             self.cleaned_data["archive_password"] = ""
+            self.cleaned_data["convert_to_nifti"] = False
 
         return self.cleaned_data
 

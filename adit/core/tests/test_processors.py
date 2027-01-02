@@ -1,7 +1,12 @@
+import subprocess
+from pathlib import Path
+
+import pglock
 import pytest
 import time_machine
 from adit_radis_shared.accounts.factories import UserFactory
 from adit_radis_shared.common.utils.testing_helpers import add_user_to_group
+from django.db import OperationalError, connection
 from pydicom import Dataset
 from pydicom.dataset import FileMetaDataset
 from pydicom.uid import UID
@@ -121,50 +126,194 @@ def test_transfer_to_folder_succeeds(mocker: MockerFixture):
     assert result["log"] == ""
 
 
-@pytest.mark.django_db
-def test_transfer_to_archive_succeeds(mocker: MockerFixture):
-    # Arrange
-    user = UserFactory.create(username="kai")
-    group = create_example_transfer_group()
-    add_user_to_group(user, group)
-    job = ExampleTransferJobFactory.create(
-        status=TransferJob.Status.PENDING,
-        archive_password="mysecret",
-        owner=user,
-    )
+def _make_archive_processor(
+    mocker: MockerFixture, folder: Path, *, modality: str = "MR", **job_kwargs
+) -> TransferTaskProcessor:
     task = ExampleTransferTaskFactory.create(
         source=DicomServerFactory(),
-        destination=DicomFolderFactory(),
-        status=TransferTask.Status.PENDING,
+        destination=DicomFolderFactory(path=str(folder)),
+        patient_id="1001",
         series_uids=[],
         pseudonym="",
-        job=job,
+        job__archive_password="mysecret",
+        **{f"job__{key}": value for key, value in job_kwargs.items()},
     )
-    grant_access(group, task.source, source=True)
-    grant_access(group, task.destination, destination=True)
-
     _, study = create_resources(task)
 
+    def fetch(*, callback, **kwargs):
+        ds = Dataset()
+        ds.SOPInstanceUID = "1.2.3.4.5.6"
+        ds.SeriesInstanceUID = "1.2.3.4.5"
+        callback(ds)
+
+    def convert(self, dicom_folder, output_folder):
+        output_folder.mkdir(parents=True)
+        (output_folder / "1-Head.nii.gz").write_bytes(b"nifti")
+
+    mocker.patch("adit.core.processors.DicomToNiftiConverter.convert", convert)
+    mocker.patch(
+        "adit.core.processors.write_dataset",
+        side_effect=lambda ds, path: Path(path).write_bytes(b"dicom"),
+    )
     source_operator_mock = mocker.create_autospec(DicomOperator)
-    source_operator_mock.find_studies.return_value = iter([study])
+    source_operator_mock.find_studies.side_effect = lambda *args: iter([study])
+    source_operator_mock.find_series.side_effect = lambda *args: iter(
+        [_make_series("1.2.3.4.5", modality)]
+    )
+    source_operator_mock.fetch_study.side_effect = fetch
+    source_operator_mock.fetch_series.side_effect = fetch
+    source_operator_mock.get_logs.return_value = []
 
     processor = TransferTaskProcessor(task)
+    processor.logs = []
     mocker.patch.object(processor, "source_operator", source_operator_mock)
+    return processor
 
-    Popen_mock = mocker.patch("subprocess.Popen")
-    Popen_mock.return_value.returncode = 0
-    Popen_mock.return_value.communicate.return_value = ("", "")
 
-    # Act
+def _list_archive(archive_path: Path, password: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["7z", "l", "-slt", f"-p{password}", str(archive_path)], capture_output=True, text=True
+    )
+
+
+def _extract_image(archive_path: Path, password: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["7z", "e", "-so", "-r", f"-p{password}", str(archive_path), "*.dcm", "*.nii.gz"],
+        capture_output=True,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("convert_to_nifti", [False, True])
+@pytest.mark.parametrize("archive_format", TransferJob.ArchiveFormat.values)
+def test_transfer_to_archive(
+    mocker: MockerFixture, tmp_path: Path, archive_format: str, convert_to_nifti: bool
+):
+    processor = _make_archive_processor(
+        mocker, tmp_path, archive_format=archive_format, convert_to_nifti=convert_to_nifti
+    )
+
     result = processor.process()
 
-    # Assert
-    assert Popen_mock.call_args.args[0][0] == "7z"
-    assert Popen_mock.call_count == 2
-
     assert result["status"] == TransferTask.Status.SUCCESS
-    assert result["message"] == "Transfer task completed successfully."
-    assert result["log"] == ""
+    (archive_path,) = tmp_path.iterdir()
+    assert archive_path.suffix == f".{archive_format}"
+    listing = _list_archive(archive_path, "mysecret")
+    assert "INDEX.txt" in listing.stdout
+    assert "Path = 1001" in listing.stdout
+    assert (".nii.gz" in listing.stdout) is convert_to_nifti
+    assert (".dcm" in listing.stdout) is not convert_to_nifti
+    # Only 7z hides the names without the right password
+    hidden = "1001" not in _list_archive(archive_path, "wrong").stdout
+    assert hidden is (archive_format == TransferJob.ArchiveFormat.SEVEN_ZIP)
+    content = b"nifti" if convert_to_nifti else b"dicom"
+    assert _extract_image(archive_path, "mysecret").stdout == content
+    extracted = _extract_image(archive_path, "wrong")
+    assert extracted.returncode != 0
+    assert extracted.stdout != content
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_adds_to_the_existing_one(mocker: MockerFixture, tmp_path: Path):
+    processor = _make_archive_processor(mocker, tmp_path)
+    processor.process()
+
+    processor.transfer_task.patient_id = "1002"
+    processor.process()
+
+    (archive_path,) = tmp_path.iterdir()
+    listing = _list_archive(archive_path, "mysecret").stdout
+    assert "Path = 1001" in listing
+    assert "Path = 1002" in listing
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_keeps_nifti_files_of_similar_studies(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_archive_processor(mocker, tmp_path, convert_to_nifti=True)
+    first_task = processor.transfer_task
+    second_task = ExampleTransferTaskFactory.create(
+        source=first_task.source,
+        destination=first_task.destination,
+        patient_id=first_task.patient_id,
+        series_uids=[],
+        pseudonym="",
+        job=first_task.job,
+    )
+
+    # Both find a study with the same date, time and modalities. The second one is processed
+    # twice, as a retry must not add its files again.
+    for task in (first_task, second_task, second_task):
+        processor.transfer_task = task
+        processor.process()
+
+    (archive_path,) = tmp_path.iterdir()
+    assert _list_archive(archive_path, "mysecret").stdout.count("1-Head.nii.gz") == 2
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_is_locked_for_other_workers(mocker: MockerFixture, tmp_path: Path):
+    processor = _make_archive_processor(mocker, tmp_path)
+    locks: list[int] = []
+
+    def add_to_archive(*args):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted"
+                " AND pid = pg_backend_pid()"
+            )
+            locks.append(cursor.fetchone()[0])
+
+    mocker.patch.object(processor, "_add_to_archive", side_effect=add_to_archive)
+
+    processor.process()
+
+    assert locks == [1, 1]  # INDEX.txt and the folder of the patient
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_fails_without_the_lock(mocker: MockerFixture, tmp_path: Path):
+    processor = _make_archive_processor(mocker, tmp_path)
+    lock = pglock.advisory(
+        f"example_app.exampletransferjob_{processor.transfer_task.job.pk}_archive"
+    )
+    other_worker = connection.copy()
+    try:
+        with other_worker.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s)", [lock.int_lock_id])
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL lock_timeout = '100ms'")
+
+        with pytest.raises(OperationalError, match="lock timeout"):
+            processor.process()
+    finally:
+        other_worker.close()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_without_convertible_series(mocker: MockerFixture, tmp_path: Path):
+    processor = _make_archive_processor(mocker, tmp_path, modality="SR", convert_to_nifti=True)
+
+    result = processor.process()
+
+    assert result["status"] == TransferTask.Status.WARNING
+    assert result["message"] == "NIfTI conversion skipped"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_fails_with_the_error_of_7z(mocker: MockerFixture, tmp_path: Path):
+    processor = _make_archive_processor(mocker, tmp_path)
+    mocker.patch(
+        "adit.core.processors.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 2, stderr="No space left on device"),
+    )
+
+    with pytest.raises(DicomError, match="No space left on device"):
+        processor.process()
 
 
 @pytest.mark.django_db
@@ -444,8 +593,8 @@ def test_rerun_task_pseudonymizes_alike_only_with_salt(
     [
         ("", True, True),
         ("", False, False),
-        # An archive contains the DICOM files, even if they should be converted
-        ("password", True, False),
+        ("password", True, True),
+        ("password", False, False),
     ],
 )
 def test_private_elements_are_only_kept_for_nifti_conversion(
@@ -479,7 +628,7 @@ def test_private_elements_are_only_kept_for_nifti_conversion(
     source_operator_mock.fetch_series.side_effect = fetch_series
     write_mock = mocker.patch("adit.core.processors.write_dataset", autospec=True)
     converter_mock = mocker.patch("adit.core.processors.DicomToNiftiConverter", autospec=True)
-    mocker.patch("adit.core.processors._add_to_archive", autospec=True)
+    mocker.patch.object(TransferTaskProcessor, "_add_to_archive", autospec=True)
     if not archive_password and not convert_to_nifti:
         # Avoid touching the (faked, read-only) destination folder path.
         mocker.patch("adit.core.processors.os.makedirs", autospec=True)

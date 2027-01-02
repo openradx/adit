@@ -122,6 +122,13 @@ class BatchTransferJobForm(forms.ModelForm):
 
         return batch_file
 
+    def clean(self):
+        destination: DicomNode | None = self.cleaned_data.get("destination")
+        if not destination or destination.node_type != DicomNode.NodeType.FOLDER:
+            self.cleaned_data["convert_to_nifti"] = False
+
+        return self.cleaned_data
+
     def _save_tasks(self, batch_job: BatchTransferJob):
         for task in self.tasks:
             task.job = batch_job

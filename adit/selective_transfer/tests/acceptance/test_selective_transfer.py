@@ -1,4 +1,5 @@
 import io
+import subprocess
 import tempfile
 import zipfile
 from collections import Counter
@@ -98,9 +99,9 @@ def test_unpseudonymized_urgent_selective_transfer_and_convert_to_nifti(
         # Act
         page.goto(channels_live_server.url + "/selective-transfer/jobs/new/")
         page.get_by_label("Urgent").click(force=True)
-        page.get_by_label("Convert to NIfTI").click(force=True)  # Enable NIfTI conversion
         page.get_by_label("Source").select_option(label="DICOM Server Orthanc Test Server 1")
         page.get_by_label("Destination").select_option(label="DICOM Folder Downloads")
+        page.get_by_label("Convert to NIfTI").click(force=True)  # Enable NIfTI conversion
         page.get_by_label("Patient ID").click()
         page.get_by_label("Patient ID").fill("1008")
         page.get_by_label("Patient ID").press("Enter")
@@ -153,6 +154,77 @@ def test_unpseudonymized_urgent_selective_transfer_and_convert_to_nifti(
 
         # Assert
         expect(page.locator('dl:has-text("Success")')).to_be_visible()
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_selective_transfer_of_nifti_files_to_7z_archive(
+    page: Page, channels_live_server: ChannelsLiveServer, tmp_path: Path
+):
+    # Arrange
+    user = create_and_login_example_user(page, channels_live_server.url)
+    group = create_selective_transfer_group()
+    add_user_to_group(user, group)
+    add_permission(group, SelectiveTransferJob, "can_process_urgently")
+    add_permission(group, SelectiveTransferJob, "can_transfer_unpseudonymized")
+
+    orthancs = setup_dimse_orthancs()
+    grant_access(group, orthancs[0], source=True)
+    grant_access(group, orthancs[1], destination=True)
+    download_folder = DicomFolderFactory.create(name="Downloads", path=str(tmp_path))
+    grant_access(group, download_folder, destination=True)
+
+    source = page.get_by_label("Source")
+    destination = page.get_by_label("Destination")
+    password = page.get_by_label("Archive password")
+    archive_format = page.get_by_label("Archive format")
+    nifti = page.get_by_label("Convert to NIfTI")
+
+    # Act
+    page.goto(channels_live_server.url + "/selective-transfer/jobs/new/")
+    page.get_by_label("Urgent").click(force=True)
+    source.select_option(label="DICOM Server Orthanc Test Server 1")
+
+    # A server gets neither an archive nor NIfTI files
+    destination.select_option(label="DICOM Server Orthanc Test Server 2")
+    expect(password).to_be_disabled()
+    expect(nifti).to_be_disabled()
+    expect(archive_format).to_be_hidden()
+
+    destination.select_option(label="DICOM Folder Downloads")
+    expect(archive_format).to_be_hidden()
+    password.fill("mysecret")
+    expect(archive_format).to_have_value("zip")
+    archive_format.select_option("7z")
+    nifti.click(force=True)
+
+    page.get_by_label("Patient ID").fill("1008")
+    page.get_by_label("Patient ID").press("Enter")
+    page.locator('tr:has-text("1008"):has-text("2020") input').click()
+
+    # The query has replaced the form
+    expect(password).to_have_value("mysecret")
+    expect(archive_format).to_be_visible()
+    expect(archive_format).to_have_value("7z")
+
+    page.locator('button:has-text("Start transfer")').click()
+    page.locator('a:has-text("ID")').click()
+    run_worker_once()
+    page.reload()
+
+    # Assert
+    expect(page.locator('dl:has-text("Success")')).to_be_visible()
+    (archive_path,) = tmp_path.iterdir()
+    assert archive_path.suffix == ".7z"
+    listing = subprocess.run(
+        ["7z", "l", "-slt", "-pmysecret", str(archive_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "13-t2_ciss3d_tra_iso_0.7.nii.gz" in listing
+    assert ".dcm" not in listing
 
 
 @pytest.mark.acceptance

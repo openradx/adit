@@ -114,6 +114,8 @@ def test_unpseudonymized_urgent_batch_transfer_and_convert_to_nifti(
         # Act
         page.goto(live_server.url + "/batch-transfer/jobs/new/")
         page.get_by_label("Source").select_option(label="DICOM Server Orthanc Test Server 1")
+        page.get_by_label("Destination").select_option(label="DICOM Server Orthanc Test Server 2")
+        expect(page.get_by_label("Convert to NIfTI")).to_be_disabled()
         page.get_by_label("Destination").select_option(label="DICOM Folder Downloads")
         page.get_by_label("Urgent").click(force=True)
         page.get_by_label("Convert to NIfTI").click(force=True)  # Enable NIfTI conversion

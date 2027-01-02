@@ -42,17 +42,26 @@
                     <div class="row">
                         <div class="col-md">
                             <c-form-field :field="form.pseudonym" @keydown.enter.prevent />
+                            <div class="pt-2">
+                                <c-form-field :field="form.convert_to_nifti"
+                                              ::disabled="!isDestinationFolder"
+                                              @keydown.enter.prevent />
+                                <c-form-field :field="form.send_finished_mail"
+                                              @change="onSendFinishedMailChange($event)"
+                                              @keydown.enter.prevent />
+                            </div>
                         </div>
                         <div class="col-md">
                             <c-form-field :field="form.archive_password"
                                           ::disabled="!isDestinationFolder"
+                                          x-init="initArchivePassword($el)"
+                                          @input="onArchivePasswordInput($event)"
                                           @keydown.enter.prevent />
+                            <div x-show="showArchiveFormat" x-cloak>
+                                <c-form-field :field="form.archive_format" @keydown.enter.prevent />
+                            </div>
                         </div>
                     </div>
-                    <c-form-field :field="form.send_finished_mail"
-                                  @change="onSendFinishedMailChange($event)"
-                                  @keydown.enter.prevent />
-                    <c-form-field :field="form.convert_to_nifti" @keydown.enter.prevent />
                 </div>
             </div>
         </div>

@@ -398,6 +398,10 @@ class DicomJob(models.Model):
 
 
 class TransferJob(DicomJob):
+    class ArchiveFormat(models.TextChoices):
+        ZIP = "zip", "ZIP (weak protection)"
+        SEVEN_ZIP = "7z", "7z (strong protection)"
+
     trial_protocol_id = models.CharField(
         blank=True, max_length=64, validators=[no_backslash_char_validator]
     )
@@ -405,6 +409,9 @@ class TransferJob(DicomJob):
         blank=True, max_length=64, validators=[no_backslash_char_validator]
     )
     archive_password = models.CharField(blank=True, max_length=50)
+    archive_format = models.CharField(
+        choices=ArchiveFormat.choices, default=ArchiveFormat.ZIP, max_length=3
+    )
 
     class Meta(DicomJob.Meta):
         abstract = True

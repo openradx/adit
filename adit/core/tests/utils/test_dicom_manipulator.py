@@ -67,9 +67,7 @@ class TestDicomManipulatorConstruction:
 
 
 class TestManipulatePseudonymization:
-    def test_pseudonym_is_delegated_to_pseudonymizer(
-        self, fake_pseudonymizer: FakePseudonymizer
-    ):
+    def test_pseudonym_is_delegated_to_pseudonymizer(self, fake_pseudonymizer: FakePseudonymizer):
         manipulator = DicomManipulator(pseudonymizer=fake_pseudonymizer)  # type: ignore[arg-type]
         ds = create_base_dataset()
 
