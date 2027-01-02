@@ -603,6 +603,41 @@ class TestRetrieveNifti:
         wado_retrieve_nifti.assert_not_called()
 
 
+class TestEmptyPseudonym:
+    @pytest.mark.asyncio
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        "resource",
+        [
+            f"studies/{STUDY_UID}",
+            f"studies/{STUDY_UID}/series/{SERIES_UID}",
+            f"studies/{STUDY_UID}/series/{SERIES_UID}/instances/{IMAGE_UID}",
+        ],
+    )
+    async def test_returns_400_instead_of_original_data(self, resource: str):
+        token, server = await setup_user_and_server(web=True)
+
+        with (
+            patch("adit.dicom_web.views.wado_retrieve") as wado_retrieve,
+            patch("adit.dicom_web.views.wado_retrieve_nifti") as wado_retrieve_nifti,
+        ):
+            for suffix, accept in [
+                ("", WADO_DICOM_ACCEPT),
+                ("/metadata", WADO_JSON_ACCEPT),
+                ("/nifti", WADO_NIFTI_ACCEPT),
+            ]:
+                for params in ["pseudonym=", "pseudonym=%20", "pseudonym=PSEUDO1&pseudonym="]:
+                    response = await AsyncClient().get(
+                        f"/api/dicom-web/{server.ae_title}/wadors/{resource}{suffix}?{params}",
+                        headers={**_auth(token), "accept": accept},
+                    )
+                    assert response.status_code == 400, (suffix, params)
+                    assert b"must not be empty" in response.content
+
+        wado_retrieve.assert_not_called()
+        wado_retrieve_nifti.assert_not_called()
+
+
 class TestRetrieveServerSupport:
     @pytest.mark.asyncio
     @pytest.mark.django_db(transaction=True)
