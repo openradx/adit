@@ -201,7 +201,6 @@ docs = [
 name = "adit-client"
 source = { editable = "adit-client" }
 dependencies = [
-    { name = "dicognito" },
     { name = "dicomweb-client" },
     { name = "pydicom" },
     { name = "requests" },
@@ -210,7 +209,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dicognito", specifier = ">=0.17.0,<1" },
     { name = "dicomweb-client", specifier = ">=0.61.2" },
     { name = "pydicom", specifier = ">=3.0.0" },
     { name = "requests", specifier = ">=2.32.3" },
