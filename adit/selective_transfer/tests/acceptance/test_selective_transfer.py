@@ -99,9 +99,9 @@ def test_unpseudonymized_urgent_selective_transfer_and_convert_to_nifti(
         # Act
         page.goto(channels_live_server.url + "/selective-transfer/jobs/new/")
         page.get_by_label("Urgent").click(force=True)
-        page.get_by_label("Convert to NIfTI").click(force=True)  # Enable NIfTI conversion
         page.get_by_label("Source").select_option(label="DICOM Server Orthanc Test Server 1")
         page.get_by_label("Destination").select_option(label="DICOM Folder Downloads")
+        page.get_by_label("Convert to NIfTI").click(force=True)  # Enable NIfTI conversion
         page.get_by_label("Patient ID").click()
         page.get_by_label("Patient ID").fill("1008")
         page.get_by_label("Patient ID").press("Enter")
