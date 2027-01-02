@@ -67,6 +67,10 @@ They accept an optional `pseudonym` that makes the server pseudonymize the data 
 - `retrieve_series(ae_title, study_uid, series_uid, pseudonym=None)`, `retrieve_series_metadata(...)`, `iter_series(...)`
 - `retrieve_image(ae_title, study_uid, series_uid, image_uid, pseudonym=None)`, `retrieve_image_metadata(...)`
 
+An empty (or blank) `pseudonym` raises `ValueError`, so a missing value can't silently return
+the original data; pass `None` to retrieve the data unpseudonymized. The `iter_*` methods raise
+it when iteration starts.
+
 Store (STOW-RS):
 
 - `store_images(ae_title, images)`: uploads a list of pydicom datasets.
@@ -78,7 +82,8 @@ NIfTI, returns `(filename, BytesIO)` tuples (the `iter_*` variants stream them):
 - `retrieve_nifti_image(ae_title, study_uid, series_uid, image_uid, pseudonym=None)`, `iter_nifti_image(...)`
 
 With a `pseudonym`, the server pseudonymizes the data before it converts it, and adds the pseudonym as
-`PatientID` to the JSON files. Servers with ADIT 0.57.0 or older ignore the pseudonym here.
+`PatientID` to the JSON files. An empty one raises `ValueError`, as above. Servers with ADIT 0.57.0 or
+older ignore the pseudonym here.
 
 ## License
 

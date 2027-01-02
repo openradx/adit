@@ -38,6 +38,21 @@ def test_sends_pseudonym(
     assert dicomweb_client._http_get.call_args.kwargs["params"] == params
 
 
+@pytest.mark.parametrize("pseudonym", ["", "   "])
+@pytest.mark.parametrize(("method", "uids"), NIFTI_METHODS)
+def test_rejects_an_empty_pseudonym(
+    mocker: MockerFixture, method: str, uids: tuple[str, ...], pseudonym: str
+):
+    dicomweb_client = mocker.create_autospec(DICOMwebClient, instance=True)
+    client = AditClient("http://localhost", "token")
+    mocker.patch.object(client, "_create_dicom_web_client", return_value=dicomweb_client)
+
+    with pytest.raises(ValueError, match="pseudonym must not be empty"):
+        list(getattr(client, method)("ORTHANC1", *uids, pseudonym=pseudonym))
+
+    dicomweb_client._http_get.assert_not_called()
+
+
 class TestExtractFilename:
     def test_valid_filename(self):
         client = AditClient("http://localhost", "token")
