@@ -10,7 +10,7 @@ from pydicom import Dataset
 from urllib3.exceptions import ReadTimeoutError
 
 # (connect, read) timeout in seconds of an upload. The server only responds after it has
-# forwarded all images to the PACS, which can take a lot longer than the default of 20 seconds.
+# forwarded all images to the PACS, which can take long.
 STORE_TIMEOUT = (20, 600)
 STORE_MAX_ATTEMPTS = 5
 STORE_RETRIABLE_STATUS_CODES = (408, 429, 503, 504)
@@ -24,12 +24,21 @@ class AditClient:
         verify: str | bool = True,
         trial_protocol_id: str | None = None,
         trial_protocol_name: str | None = None,
+        timeout: float | tuple[float | None, float | None] = (20, None),
     ) -> None:
+        """Create a client for the DICOMweb API of an ADIT server.
+
+        timeout is passed to requests: seconds, or a (connect, read) tuple in which None
+        waits forever. ADIT only answers once the first image arrived from the PACS (the
+        metadata methods once all arrived, the NIfTI methods once the first series is
+        converted), so the read timeout is off by default. Uploads use STORE_TIMEOUT instead.
+        """
         self.server_url = server_url
         self.auth_token = auth_token
         self.verify = verify
         self.trial_protocol_id = trial_protocol_id
         self.trial_protocol_name = trial_protocol_name
+        self.timeout = timeout
         self.__version__ = importlib.metadata.version("adit-client")
 
     def search_for_studies(
@@ -377,7 +386,7 @@ class AditClient:
         return params
 
     def _create_dicom_web_client(
-        self, ae_title: str, timeout: float | tuple[float, float] = 20
+        self, ae_title: str, timeout: tuple[float, float] | None = None
     ) -> DICOMwebClient:
         session = session_utils.create_session()
 
@@ -396,5 +405,5 @@ class AditClient:
                 "Authorization": f"Token {self.auth_token}",
                 "User-Agent": f"python-adit_client/{self.__version__}",
             },
-            timeout=timeout,
+            timeout=timeout or self.timeout,
         )

@@ -43,11 +43,15 @@ study_descriptions = [study.StudyDescription for study in studies]
 
 ### Client options
 
-`AditClient(server_url, auth_token, verify=True, trial_protocol_id=None, trial_protocol_name=None)`
+`AditClient(server_url, auth_token, verify=True, trial_protocol_id=None, trial_protocol_name=None, timeout=(20, None))`
 
 - `verify`: `True`/`False` to enable/disable TLS verification, or the path to a CA bundle.
 - `trial_protocol_id` / `trial_protocol_name`: sent along with every retrieve request so the
   server can set the corresponding DICOM tags on the retrieved data. NIfTI files don't contain them.
+- `timeout`: seconds, or a `(connect, read)` tuple as in requests. By default, the client waits up to
+  20 s to connect and has no read timeout, as the server only answers a retrieve once the first image
+  arrived from the PACS (the `*_metadata` methods once all arrived, the NIfTI methods once the first
+  series is converted). `store_images` ignores it and waits up to 10 minutes for the answer.
 
 ### Methods
 

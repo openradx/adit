@@ -77,6 +77,16 @@ def test_store_images_sends_all_images_again_on_retry(mocker: MockerFixture, fai
     assert bodies[0] == bodies[1] == bodies[2]
 
 
+def test_store_images_ignores_the_timeout_of_the_client(mocker: MockerFixture):
+    success = _make_response(200, b'{"00081198": {"vr": "SQ", "Value": []}}')
+    bodies = _mock_post(mocker, [success])  # Asserts STORE_TIMEOUT
+
+    client = AditClient("http://localhost", "token", timeout=5)
+    client.store_images("ORTHANC1", [_make_large_image()])
+
+    assert len(bodies) == 1
+
+
 def test_store_images_accepts_iterator_on_retry(mocker: MockerFixture):
     success = _make_response(200, b'{"00081198": {"vr": "SQ", "Value": []}}')
     bodies = _mock_post(mocker, [_make_response(503), success])
@@ -181,3 +191,18 @@ def test_retrieve_rejects_an_empty_pseudonym(
         list(getattr(client, method)("ORTHANC1", *uids, pseudonym=pseudonym))
 
     getattr(dicomweb_client, dicomweb_method).assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "timeout"),
+    [({}, (20, None)), ({"timeout": 30}, 30), ({"timeout": (None, None)}, (None, None))],
+)
+def test_dicomweb_client_gets_the_timeout(mocker: MockerFixture, kwargs: dict, timeout):
+    # dicomweb-client defaults to 20 s for every read, while ADIT only answers once the
+    # first image arrived from the PACS.
+    dicomweb_client_class = mocker.patch("adit_client.client.DICOMwebClient", autospec=True)
+    client = AditClient("http://localhost", "token", **kwargs)
+
+    client._create_dicom_web_client("ORTHANC1")
+
+    assert dicomweb_client_class.call_args.kwargs["timeout"] == timeout
