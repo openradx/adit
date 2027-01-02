@@ -101,11 +101,11 @@ def test_disallow_too_large_file(mocker: MockerFixture):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("destination_factory", "convert_to_nifti"),
+    ("destination_factory", "expected"),
     [(DicomFolderFactory, True), (DicomServerFactory, False)],
 )
 def test_convert_to_nifti_needs_a_folder_as_destination(
-    mocker: MockerFixture, destination_factory, convert_to_nifti: bool
+    mocker: MockerFixture, destination_factory, expected: bool
 ):
     user = UserFactory.create()
     group = create_batch_transfer_group()
@@ -121,4 +121,4 @@ def test_convert_to_nifti_needs_a_folder_as_destination(
     form = BatchTransferJobForm(data_dict, create_file_dict(), user=user)
 
     assert form.is_valid(), form.errors
-    assert form.cleaned_data["convert_to_nifti"] is convert_to_nifti
+    assert form.cleaned_data["convert_to_nifti"] is expected
