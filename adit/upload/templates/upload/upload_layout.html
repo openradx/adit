@@ -3,8 +3,9 @@
 {% block script %}
     {{ block.super }}
     <script src="{% static 'vendor/dcmjs.js' %}"></script>
-    <script src="{% static 'vendor/dicom-web-anonymizer.js' %}"></script>
+    <script src="{% static 'vendor/dicom-anonymizer.js' %}"></script>
     <script src="{% static 'vendor/dicomweb-client.js' %}"></script>
+    <script src="{% static 'upload/anonymizer.js' %}"></script>
     <script src="{% static 'upload/upload.js' %}"></script>
 {% endblock script %}
 {% block heading %}

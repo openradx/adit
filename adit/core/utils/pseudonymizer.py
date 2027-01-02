@@ -68,6 +68,8 @@ REMOVED_ELEMENTS = (
     # Free text that dicognito doesn't recognize as dates
     "PatientBirthDateInAlternativeCalendar",
     "PatientDeathDateInAlternativeCalendar",
+    # Only fills up the file, but can contain anything
+    "DataSetTrailingPadding",
 )
 
 

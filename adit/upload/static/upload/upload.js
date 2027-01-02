@@ -2,6 +2,18 @@
 
 // Keep those variables in sync with the ones in the Django view
 const UPLOAD_DESTINATION = "upload_destination";
+
+// dcmjs gets the data of the file from here for each frame of a compressed image, and would copy
+// the whole file each time. That blocks the page for seconds if there are many frames.
+// Remove this when https://github.com/dcmjs-org/dcmjs/issues/710 is fixed.
+Object.defineProperty(dcmjs.data.ReadBufferStream.prototype, "buffer", {
+  get() {
+    const [buffer, ...others] = this.view.buffers;
+    const isWholeFile = others.length === 0 && buffer?.byteLength === this.size;
+    return isWholeFile ? buffer : this.getBuffer();
+  },
+});
+
 /**
  * Alpine.js component for the selective transfer job form.
  * @param {HTMLElement} formEl
@@ -129,7 +141,7 @@ function UploadJobForm(formEl) {
           const checker = await this.isValidSeries(files);
 
           if (checker) {
-            const anon = this.createAnonymizer(seed);
+            const anon = createUploadAnonymizer(seed, getAnonymizerRules());
 
             this.buttonVisible = false;
             this.stopUploadVar = false;
@@ -148,6 +160,10 @@ function UploadJobForm(formEl) {
               const dicomData = dcmjs.data.DicomMessage.readFile(set, {
                 ignoreErrors: true,
               });
+              // dcmjs writes all text as UTF-8, but only corrects an existing character set
+              if (!dicomData.dict["00080005"]?.Value?.[0]) {
+                dicomData.upsertTag("00080005", "CS", ["ISO_IR 192"]);
+              }
               await anon.anonymize(dicomData);
               dicomData.upsertTag("00100020", "LO", [pseudonym]); // replace PatientID
               dicomData.upsertTag("00100010", "PN", [
@@ -237,14 +253,6 @@ function UploadJobForm(formEl) {
       }, 5000);
     },
 
-    createAnonymizer: function (seed) {
-      // Without a seed the anonymizer would silently use a random one
-      if (!seed) {
-        throw new Error("Anonymizer seed must not be empty");
-      }
-      return new Anonymizer({ seed });
-    },
-
     traverseDirectory: async function (item, files) {
       if (item.isFile) {
         const file = await new Promise((resolve, reject) => {
@@ -300,14 +308,19 @@ function UploadJobForm(formEl) {
         const patIDTagNumber = "00100020";
         const patNameTagNumber = "00100010";
         const patBirthdateTagNumber = "00100030";
+        const pixelDataTagNumber = "7FE00010";
 
         const dcm = dcmjs.data.DicomMessage.readFile(set, {
           ignoreErrors: true,
+          // Not needed here, and by far the largest part of the file
+          untilTag: pixelDataTagNumber,
         });
 
-        const patientID = dcm.dict[patIDTagNumber]?.Value[0];
-        if (patientID != null) {
-          patientIDs.add(patientID);
+        // Empty IDs and birth dates, which dcmjs reads as elements without a value, count, too:
+        // If all files have them, they are accepted, but not together with other ones.
+        const patientID = dcm.dict[patIDTagNumber];
+        if (patientID) {
+          patientIDs.add(patientID.Value[0] ?? "");
         }
 
         const patientName = dcm.dict[patNameTagNumber]?.Value[0]?.Alphabetic;
@@ -315,9 +328,9 @@ function UploadJobForm(formEl) {
           patientNames.add(patientName);
         }
 
-        const patientBirthdate = dcm.dict[patBirthdateTagNumber]?.Value[0];
-        if (patientBirthdate != null) {
-          patientBirthdates.add(patientBirthdate);
+        const patientBirthdate = dcm.dict[patBirthdateTagNumber];
+        if (patientBirthdate) {
+          patientBirthdates.add(patientBirthdate.Value[0] ?? "");
         }
       }
 
@@ -330,6 +343,9 @@ function UploadJobForm(formEl) {
     },
   };
 }
+
+const getAnonymizerRules = () =>
+  JSON.parse(document.getElementById("anonymizer-rules").textContent);
 
 const uploadData = async (data) => {
   const formData = new FormData();

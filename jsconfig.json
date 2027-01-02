@@ -5,8 +5,8 @@
     "paths": {
       "dcmjs": ["./adit/upload/static/vendor/dcmjs.js"],
       "dicomweb-client": ["./adit/upload/static/vendor/dicomweb-client.js"],
-      "dicom-web-anonymizer": [
-        "./adit/upload/static/vendor/dicom-web-anonymizer.js"
+      "@openradx/dicom-anonymizer": [
+        "./adit/upload/static/vendor/dicom-anonymizer.js"
       ]
     }
   },

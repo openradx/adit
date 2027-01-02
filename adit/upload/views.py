@@ -23,6 +23,7 @@ from adit.core.utils.dicom_utils import read_dataset
 from adit.core.views import BaseUpdatePreferencesView
 
 from .forms import UploadForm
+from .utils.anonymizer_rules import get_anonymizer_rules
 from .utils.anonymizer_seed import derive_anonymizer_seed
 
 UPLOAD_SOURCE = "upload_source"
@@ -68,6 +69,11 @@ class UploadCreateView(
             initial["destination"] = destination
 
         return initial
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        context["anonymizer_rules"] = get_anonymizer_rules()
+        return context
 
     def post(self, request: AuthenticatedHttpRequest, *args, **kwargs):
         if not request.htmx:
