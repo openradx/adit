@@ -332,7 +332,7 @@ instances = client.retrieve_study("PACS1", studies[0].StudyInstanceUID, pseudony
 # STOW-RS: store instances on another server
 client.store_images("PACS2", instances)
 
-# NIfTI: (filename, BytesIO) tuples of the converted series
+# NIfTI: (filename, BytesIO) tuples of the converted series, optionally pseudonymized, too
 nifti_files = client.retrieve_nifti_series("PACS1", study_uid="1.2.3", series_uid="1.2.3.4")
 ```
 

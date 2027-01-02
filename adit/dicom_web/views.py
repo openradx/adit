@@ -358,11 +358,12 @@ class RetrieveNiftiStudyAPIView(RetrieveAPIView):
     ) -> StreamingHttpResponse:
         async with self.track_session(request.user) as session:
             source_server = await self._get_dicom_server(request, ae_title)
+            pseudonym = self._get_pseudonym(request)
 
             query = self.query.copy()
             query["StudyInstanceUID"] = study_uid
 
-            images = wado_retrieve_nifti(source_server, query, "STUDY")
+            images = wado_retrieve_nifti(source_server, query, "STUDY", pseudonym)
             images = await self.peek_nifti_files(images)
 
             renderer = cast(
@@ -449,12 +450,13 @@ class RetrieveNiftiSeriesAPIView(RetrieveAPIView):
     ) -> StreamingHttpResponse:
         async with self.track_session(request.user) as session:
             source_server = await self._get_dicom_server(request, ae_title)
+            pseudonym = self._get_pseudonym(request)
 
             query = self.query.copy()
             query["StudyInstanceUID"] = study_uid
             query["SeriesInstanceUID"] = series_uid
 
-            images = wado_retrieve_nifti(source_server, query, "SERIES")
+            images = wado_retrieve_nifti(source_server, query, "SERIES", pseudonym)
             images = await self.peek_nifti_files(images)
 
             renderer = cast(
@@ -553,13 +555,14 @@ class RetrieveNiftiImageAPIView(RetrieveAPIView):
     ) -> StreamingHttpResponse:
         async with self.track_session(request.user) as session:
             source_server = await self._get_dicom_server(request, ae_title)
+            pseudonym = self._get_pseudonym(request)
 
             query = self.query.copy()
             query["StudyInstanceUID"] = study_uid
             query["SeriesInstanceUID"] = series_uid
             query["SOPInstanceUID"] = image_uid
 
-            images = wado_retrieve_nifti(source_server, query, "IMAGE")
+            images = wado_retrieve_nifti(source_server, query, "IMAGE", pseudonym)
             images = await self.peek_nifti_files(images)
 
             renderer = cast(

@@ -58,6 +58,8 @@ In addition to the standard WADO-RS resources, ADIT offers non-standard `/nifti`
 
 The response is a multipart message containing, per converted series, the NIfTI file together with the JSON sidecar and (if present) the bval and bvec files written by dcm2niix. The ADIT Client provides `retrieve_nifti_study`, `retrieve_nifti_series` and `retrieve_nifti_image` for these resources.
 
+dcm2niix never writes the name, ID or birth date of the patient, the date of the study or its UIDs into these files. With the query parameter `pseudonym`, ADIT also pseudonymizes the data before the conversion, which replaces the name and address of the institution and the name of the station. The pseudonym is then the `PatientID` in the JSON sidecar. As in pseudonymized DICOM files, descriptions, comments, the time of the acquisition and the serial number of the device are kept.
+
 ## How ADIT Bridges the Gap
 
 ADIT acts as a **translation layer** between modern web APIs and traditional DICOM protocols:

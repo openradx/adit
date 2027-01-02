@@ -179,24 +179,30 @@ class AditClient:
             time.sleep(2**attempt)
         return dicomweb_client.store_instances(images)
 
-    def retrieve_nifti_study(self, ae_title: str, study_uid: str) -> list[tuple[str, BytesIO]]:
+    def retrieve_nifti_study(
+        self, ae_title: str, study_uid: str, pseudonym: str | None = None
+    ) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a study."""
         url = f"{self.server_url}/api/dicom-web/{ae_title}/wadors/studies/{study_uid}/nifti"
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
         response.raise_for_status()
         return list(self._iter_multipart_response(response, stream=False))
 
-    def iter_nifti_study(self, ae_title: str, study_uid: str) -> Iterator[tuple[str, BytesIO]]:
+    def iter_nifti_study(
+        self, ae_title: str, study_uid: str, pseudonym: str | None = None
+    ) -> Iterator[tuple[str, BytesIO]]:
         """Iterate over NIfTI files for a study."""
         url = f"{self.server_url}/api/dicom-web/{ae_title}/wadors/studies/{study_uid}/nifti"
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -204,7 +210,11 @@ class AditClient:
         yield from self._iter_multipart_response(response, stream=True)
 
     def retrieve_nifti_series(
-        self, ae_title: str, study_uid: str, series_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        pseudonym: str | None = None,
     ) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a series."""
         url = (
@@ -214,6 +224,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -221,7 +232,11 @@ class AditClient:
         return list(self._iter_multipart_response(response, stream=False))
 
     def iter_nifti_series(
-        self, ae_title: str, study_uid: str, series_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        pseudonym: str | None = None,
     ) -> Iterator[tuple[str, BytesIO]]:
         """Iterate over NIfTI files for a series."""
         url = (
@@ -231,6 +246,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -238,7 +254,12 @@ class AditClient:
         yield from self._iter_multipart_response(response, stream=True)
 
     def retrieve_nifti_image(
-        self, ae_title: str, study_uid: str, series_uid: str, image_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        image_uid: str,
+        pseudonym: str | None = None,
     ) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a single image."""
         url = (
@@ -248,6 +269,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -255,7 +277,12 @@ class AditClient:
         return list(self._iter_multipart_response(response, stream=False))
 
     def iter_nifti_image(
-        self, ae_title: str, study_uid: str, series_uid: str, image_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        image_uid: str,
+        pseudonym: str | None = None,
     ) -> Iterator[tuple[str, BytesIO]]:
         """Iterate over NIfTI files for a single image."""
         url = (
@@ -265,6 +292,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
