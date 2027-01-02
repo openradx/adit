@@ -33,6 +33,7 @@ classDiagram
         +trial_protocol_id: str
         +trial_protocol_name: str
         +archive_password: str
+        +archive_format: ArchiveFormat
     }
 
     class DicomTask {

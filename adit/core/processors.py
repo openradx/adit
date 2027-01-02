@@ -7,6 +7,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+import pglock
 from django.conf import settings
 from django.utils import timezone
 from pydicom import Dataset
@@ -15,7 +16,7 @@ from adit.core.utils.dicom_manipulator import DicomManipulator
 from adit.core.utils.dicom_to_nifti_converter import DicomToNiftiConverter
 
 from .errors import DcmToNiftiConversionError, DicomError, ErrorKind
-from .models import DicomAppSettings, DicomNode, DicomTask, TransferTask
+from .models import DicomAppSettings, DicomNode, DicomTask, TransferJob, TransferTask
 from .types import DicomLogEntry, ProcessingResult
 from .utils.dicom_dataset import QueryDataset, ResultDataset
 from .utils.dicom_operator import DicomOperator
@@ -104,37 +105,62 @@ class TransferTaskProcessor(DicomTaskProcessor):
 
     def _transfer_to_archive(self) -> None:
         assert self.transfer_task.destination.node_type == DicomNode.NodeType.FOLDER
+        job = self.transfer_task.job
         archive_folder = Path(self.transfer_task.destination.dicomfolder.path)
-        archive_password = self.transfer_task.job.archive_password
-
-        if settings.SELECTIVE_TRANSFER_ARCHIVE_TYPE == "7z":
-            suffix = ".7z"
-        elif settings.SELECTIVE_TRANSFER_ARCHIVE_TYPE == "zip":
-            suffix = ".zip"
-        else:
-            raise DicomError(
-                f"Unsupported archive type: {settings.SELECTIVE_TRANSFER_ARCHIVE_TYPE}"
-            )
-
-        archive_name = f"{self._create_destination_name()}{suffix}"
-        archive_path = archive_folder / archive_name
-
-        if not archive_path.is_file():
-            logger.debug(f"Creating archive at {archive_path}")
-
-            with tempfile.TemporaryDirectory(prefix="adit_") as tmpdir:
-                readme_path = Path(tmpdir) / "INDEX.txt"
-                with open(readme_path, "w", encoding="utf-8") as readme_file:
-                    readme_file.write(
-                        f"Archive created by {self.transfer_task.job} at {timezone.now()}."
-                    )
-                _add_to_archive(archive_path, archive_password, readme_path)
+        archive_path = archive_folder / f"{self._create_destination_name()}.{job.archive_format}"
 
         with tempfile.TemporaryDirectory(prefix="adit_") as tmpdir:
-            patient_folder = self._download_to_folder(Path(tmpdir))
-            _add_to_archive(archive_path, archive_password, patient_folder)
+            if job.convert_to_nifti:
+                patient_folder = self._download_as_nifti(Path(tmpdir))
+                if not patient_folder:
+                    return
+            else:
+                patient_folder = self._download_to_folder(Path(tmpdir))
+
+            # 7z replaces the archive with a new one, so if several workers add their studies
+            # at the same time, only those of the last one are kept.
+            with pglock.advisory(f"{job._meta.label_lower}_{job.pk}_archive"):
+                if not archive_path.is_file():
+                    self._create_archive(archive_path)
+                self._add_to_archive(archive_path, patient_folder)
+
+    def _create_archive(self, archive_path: Path) -> None:
+        logger.debug(f"Creating archive at {archive_path}")
+
+        with tempfile.TemporaryDirectory(prefix="adit_") as tmpdir:
+            readme_path = Path(tmpdir) / "INDEX.txt"
+            with open(readme_path, "w", encoding="utf-8") as readme_file:
+                readme_file.write(
+                    f"Archive created by {self.transfer_task.job} at {timezone.now()}."
+                )
+            self._add_to_archive(archive_path, readme_path)
+
+    def _add_to_archive(self, archive_path: Path, path_to_add: Path) -> None:
+        """Add a file or folder to the archive, which is created if it does not exist."""
+        job = self.transfer_task.job
+        cmd = ["7z", "a", "-y", "-mx1", f"-p{job.archive_password}", f"-t{job.archive_format}"]
+        if job.archive_format == TransferJob.ArchiveFormat.SEVEN_ZIP:
+            cmd.append("-mhe=on")  # also encrypts the names of the files and folders
+        cmd.extend([str(archive_path), str(path_to_add)])
+
+        proc = subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace"
+        )
+        if proc.returncode != 0:
+            raise DicomError(
+                f"Failed to add path {path_to_add} to archive {archive_path}: {proc.stderr}"
+            )
 
     def _transfer_to_nifti(self) -> None:
+        assert self.transfer_task.destination.node_type == DicomNode.NodeType.FOLDER
+        nifti_folder = Path(self.transfer_task.destination.dicomfolder.path)
+        self._download_as_nifti(nifti_folder / self._create_destination_name())
+
+    def _download_as_nifti(self, download_folder: Path) -> Path | None:
+        """Download the study and store it as NIfTI files in the folder.
+
+        Returns the folder of the patient, or None if there is nothing to convert.
+        """
         excluded = settings.MODALITIES_EXCLUDED_FROM_NIFTI_CONVERSION
         series_uids_override = None
 
@@ -166,7 +192,7 @@ class TransferTaskProcessor(DicomTaskProcessor):
                         "message": "All series have modalities excluded from NIfTI conversion.",
                     }
                 )
-                return
+                return None
 
             series_uids_override = [s.SeriesInstanceUID for s in convertible]
 
@@ -179,13 +205,8 @@ class TransferTaskProcessor(DicomTaskProcessor):
             )
             subfolders = [f for f in patient_folder.iterdir() if f.is_dir()]
             assert len(subfolders) == 1
-            patient_folder_name, study_folder_name = subfolders[0].parts[-2:]
-            nifti_folder = (
-                Path(self.transfer_task.destination.dicomfolder.path)
-                / self._create_destination_name()
-                / patient_folder_name
-                / study_folder_name
-            )
+            nifti_patient_folder = download_folder / patient_folder.name
+            nifti_folder = nifti_patient_folder / subfolders[0].name
             converter = DicomToNiftiConverter()
             try:
                 converter.convert(patient_folder, nifti_folder)
@@ -203,6 +224,8 @@ class TransferTaskProcessor(DicomTaskProcessor):
                         "message": str(exc),
                     }
                 )
+
+        return nifti_patient_folder
 
     def _transfer_to_folder(self) -> None:
         assert self.transfer_task.destination.node_type == DicomNode.NodeType.FOLDER
@@ -456,24 +479,3 @@ class TransferTaskProcessor(DicomTaskProcessor):
                 study_uid=study_uid,
                 callback=callback,
             )
-
-
-def _add_to_archive(archive_path: Path, archive_password: str, path_to_add: Path) -> None:
-    """Add a file or folder to an archive. If the archive does not exist
-    it will be created."""
-    cmd = ["7z", "a", "-y", "-mx1", f"-p{archive_password}"]
-
-    if settings.SELECTIVE_TRANSFER_ARCHIVE_TYPE == "7z":
-        cmd.extend(["-t7z", "-mhe=on"])
-    elif settings.SELECTIVE_TRANSFER_ARCHIVE_TYPE == "zip":
-        cmd.extend(["-tzip"])
-    else:
-        raise DicomError(f"Unsupported archive type: {settings.SELECTIVE_TRANSFER_ARCHIVE_TYPE}")
-
-    cmd.extend([str(archive_path), str(path_to_add)])
-
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
-    proc.wait()
-    (_, stderr) = proc.communicate()
-    if proc.returncode != 0:
-        raise DicomError(f"Failed to add path {path_to_add} to archive {archive_path}: {stderr}")

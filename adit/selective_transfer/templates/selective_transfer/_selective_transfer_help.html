@@ -4,7 +4,23 @@
         and transfer them to a destination server or folder.
     </p>
     <p>
-        You can choose an optional archive password to store the transferred data
-        in an encrpyted 7z (https://7-zip.org) archive (max. 10 studies).
+        If the destination is a folder, you can choose an optional archive password to
+        store the transferred data in an encrypted archive (max. 10 studies).
+    </p>
+    <ul>
+        <li>
+            A <strong>ZIP</strong> file can be opened without additional software, but its
+            encryption is easy to break and its folder names (with the pseudonym or patient ID)
+            are readable without the password.
+        </li>
+        <li>
+            A <strong>7z</strong> file has a strong encryption that also covers the names. To
+            open it, a program such as 7-Zip (https://7-zip.org) is needed. Use it if the data
+            leaves the hospital.
+        </li>
+    </ul>
+    <p>
+        With <strong>Convert to NIfTI</strong>, the folder or archive contains NIfTI files
+        instead of DICOM files.
     </p>
 </c-dialog>

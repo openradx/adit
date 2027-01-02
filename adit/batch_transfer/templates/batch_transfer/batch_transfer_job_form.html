@@ -23,7 +23,9 @@
         {% csrf_token %}
         <c-form-errors :form="form" />
         <c-form-field :field="form.source" @change="onSourceChange($event)" />
-        <c-form-field :field="form.destination" @change="onDestinationChange($event)" />
+        <c-form-field :field="form.destination"
+                      x-init="initDestination($el)"
+                      @change="onDestinationChange($event)" />
         {% if form.urgent %}
             <c-form-field :field="form.urgent" @change="onUrgentChange($event)" />
         {% endif %}
@@ -42,6 +44,7 @@
         <c-form-field :field="form.trial_protocol_id" placeholder="Optional" />
         <c-form-field :field="form.trial_protocol_name" placeholder="Optional" />
         <c-form-field :field="form.convert_to_nifti"
+                      ::disabled="!isDestinationFolder"
                       @change="onConvertToNiftiChange($event)" />
         <c-form-field :field="form.send_finished_mail"
                       @change="onSendFinishedMailChange($event)" />

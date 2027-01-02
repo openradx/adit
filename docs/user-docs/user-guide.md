@@ -65,7 +65,12 @@ To transfer a single DICOM study:
 6. Configure transfer options (pseudonymization, trial name, etc.)
 7. Start the transfer
 
-**Options**: Besides the **Pseudonym**, the form offers a **Trial ID** and **Trial name** (stored in the DICOM header of the transferred data), **Urgent** (prioritizes the job; only shown with the "Can process urgently" permission) and **Send Email when job is finished**. When the destination is a folder, you can additionally set an **Archive password** to protect the downloaded archive and enable **Convert to NIfTI** to convert the downloaded series to NIfTI format.
+**Options**: Besides the **Pseudonym**, the form offers a **Trial ID** and **Trial name** (stored in the DICOM header of the transferred data), **Urgent** (prioritizes the job; only shown with the "Can process urgently" permission) and **Send Email when job is finished**. When the destination is a folder, you can additionally set an **Archive password** to store the data in an encrypted archive and enable **Convert to NIfTI** to convert the downloaded series to NIfTI format. Both can be combined.
+
+With an archive password, you also choose the **Archive format**:
+
+- **ZIP** can be opened without additional software. But its encryption is easy to break, and the names of the folders in it, which contain the pseudonym or the patient ID, can be read without the password.
+- **7z** uses a strong encryption (AES-256) that also covers the names. To open it, a program such as [7-Zip](https://7-zip.org) is needed. Use it if the data leaves the hospital.
 
 ### 2. Batch Query
 
@@ -179,7 +184,7 @@ The Excel files of mass transfer jobs and batch queries contain text unchanged, 
 
 There are two ways to download DICOM data to a local folder:
 
-- **Transfer to a folder**: In Selective Transfer and Batch Transfer, choose a DICOM folder as the destination instead of a server. Folders are network drives configured by an administrator; you only see the folders your groups have access to. The data is written to that folder. In Selective Transfer you can additionally set an **Archive password** and enable **Convert to NIfTI** for folder destinations.
+- **Transfer to a folder**: In Selective Transfer and Batch Transfer, choose a DICOM folder as the destination instead of a server. Folders are network drives configured by an administrator; you only see the folders your groups have access to. The data is written to that folder. For folder destinations, you can additionally enable **Convert to NIfTI**, and in Selective Transfer also set an **Archive password**.
 - **Direct study download**: In the search results of Selective Transfer, each study has a download button that streams the study as a ZIP archive to your browser. The pseudonymization options of the form are applied to the download. The button is only shown to users with the "Can download study" permission.
 
 ### 6. Upload DICOM Files

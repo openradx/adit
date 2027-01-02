@@ -17,6 +17,10 @@ const SELECTIVE_TRANSFER_ADVANCED_OPTIONS_COLLAPSED =
 function selectiveTransferJobForm(formEl) {
   return {
     isDestinationFolder: false,
+    hasArchivePassword: false,
+    get showArchiveFormat() {
+      return this.isDestinationFolder && this.hasArchivePassword;
+    },
 
     init: function () {
       // We can't directly listen to the change with Alpine, but have to use
@@ -36,6 +40,14 @@ function selectiveTransferJobForm(formEl) {
 
     initDestination: function (destEl) {
       this._updateIsDestinationFolder(destEl);
+    },
+
+    initArchivePassword: function (passwordEl) {
+      this.hasArchivePassword = !!passwordEl.value;
+    },
+
+    onArchivePasswordInput: function (ev) {
+      this.hasArchivePassword = !!ev.target.value;
     },
 
     onSourceChange: function (ev) {

@@ -10,6 +10,7 @@ from adit.batch_transfer.utils.testing_helpers import (
     create_data_dict,
     create_file_dict,
 )
+from adit.core.factories import DicomFolderFactory, DicomServerFactory
 from adit.core.utils.auth_utils import grant_access
 
 
@@ -96,3 +97,28 @@ def test_disallow_too_large_file(mocker: MockerFixture):
     # Assert
     assert not form.is_valid()
     assert "File too large" in form.errors["batch_file"][0]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("destination_factory", "convert_to_nifti"),
+    [(DicomFolderFactory, True), (DicomServerFactory, False)],
+)
+def test_convert_to_nifti_needs_a_folder_as_destination(
+    mocker: MockerFixture, destination_factory, convert_to_nifti: bool
+):
+    user = UserFactory.create()
+    group = create_batch_transfer_group()
+    add_user_to_group(user, group)
+    data_dict = create_data_dict()
+    data_dict.update(destination=destination_factory.create(), convert_to_nifti=True)
+    grant_access(group, data_dict["source"], source=True)
+    grant_access(group, data_dict["destination"], destination=True)
+    mocker.patch(
+        "adit.batch_transfer.forms.BatchTransferFileParser.parse", autospec=True, return_value=[]
+    )
+
+    form = BatchTransferJobForm(data_dict, create_file_dict(), user=user)
+
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["convert_to_nifti"] is convert_to_nifti

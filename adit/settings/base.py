@@ -11,7 +11,6 @@ https://docs.djangoproject.com/en/3.0/ref/settings/
 """
 
 from pathlib import Path
-from typing import Literal
 
 from adit_radis_shared.telemetry import add_otel_logging_handler, is_telemetry_active
 from django.core.exceptions import ImproperlyConfigured
@@ -443,11 +442,6 @@ DICOM_TASK_STALLED_WORKER_GRACE_SECONDS = env.int(
 
 # Cron schedule of the periodic sweep that repairs tasks left IN_PROGRESS by killed workers.
 DICOM_TASK_SWEEP_CRON = env.str("DICOM_TASK_SWEEP_CRON", default="* * * * *")
-
-# The used archive type when creating a new archive in selective transfer.
-# .7z is more the secure as the names of files and folder can't be viewed
-# (in contrast to .zip), but .zip is more widely used.
-SELECTIVE_TRANSFER_ARCHIVE_TYPE: Literal["7z", "zip"] = "zip"
 
 # The maximum number of resulting studies for selective_transfer query
 SELECTIVE_TRANSFER_RESULT_LIMIT = 101

@@ -9,12 +9,17 @@ const BATCH_TRANSFER_CONVERT_TO_NIFTI = "batch_transfer_convert_to_nifti";
 
 function batchTransferJobForm() {
   return {
+    isDestinationFolder: false,
+    initDestination: function (destEl) {
+      this._updateIsDestinationFolder(destEl);
+    },
     onSourceChange: function (ev) {
       updatePreferences("batch-transfer", {
         [BATCH_TRANSFER_SOURCE]: ev.target.value,
       });
     },
     onDestinationChange: function (ev) {
+      this._updateIsDestinationFolder(ev.target);
       updatePreferences("batch-transfer", {
         [BATCH_TRANSFER_DESTINATION]: ev.target.value,
       });
@@ -33,6 +38,10 @@ function batchTransferJobForm() {
       updatePreferences("batch-transfer", {
         [BATCH_TRANSFER_CONVERT_TO_NIFTI]: ev.target.checked,
       });
+    },
+    _updateIsDestinationFolder: function (destEl) {
+      const option = destEl.options[destEl.selectedIndex];
+      this.isDestinationFolder = option?.dataset.node_type === "folder";
     },
   };
 }
