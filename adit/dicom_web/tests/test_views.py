@@ -43,6 +43,7 @@ SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.2"  # CT Image Storage
 
 WADO_DICOM_ACCEPT = "multipart/related; type=application/dicom"
 WADO_JSON_ACCEPT = "application/dicom+json"
+WADO_NIFTI_ACCEPT = "multipart/related; type=application/octet-stream"
 
 
 def _auth(token_string: str) -> dict:
@@ -547,6 +548,94 @@ class TestRetrieveImage:
 
         assert response.status_code == 200
         assert response.json()[0]["00080018"]["Value"] == [IMAGE_UID]
+
+
+class TestRetrieveNifti:
+    NIFTI_RESOURCES = [
+        ("wado_rs-nifti_study_with_study_uid", "STUDY", [STUDY_UID]),
+        (
+            "wado_rs-nifti_series_with_study_uid_and_series_uid",
+            "SERIES",
+            [STUDY_UID, SERIES_UID],
+        ),
+        (
+            "wado_rs-nifti_image_with_study_uid_and_series_uid_and_image_uid",
+            "IMAGE",
+            [STUDY_UID, SERIES_UID, IMAGE_UID],
+        ),
+    ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("url_name, level, uids", NIFTI_RESOURCES)
+    @pytest.mark.parametrize("params, pseudonym", [("?pseudonym=PSEUDO1", "PSEUDO1"), ("", None)])
+    async def test_passes_pseudonym(
+        self, url_name: str, level: str, uids: list[str], params: str, pseudonym: str | None
+    ):
+        token, server = await setup_user_and_server(web=True)
+        calls = []
+
+        async def fake_wado_retrieve_nifti(source_server, query, level, pseudonym):
+            calls.append((level, pseudonym))
+            return
+            yield  # pragma: no cover
+
+        url = reverse(url_name, args=[server.ae_title, *uids])
+        headers = {**_auth(token), "accept": WADO_NIFTI_ACCEPT}
+        with patch("adit.dicom_web.views.wado_retrieve_nifti", new=fake_wado_retrieve_nifti):
+            response = await AsyncClient().get(f"{url}{params}", headers=headers)
+
+        assert response.status_code == 200
+        assert calls == [(level, pseudonym)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("url_name, level, uids", NIFTI_RESOURCES)
+    async def test_invalid_pseudonym_returns_400(self, url_name: str, level: str, uids: list[str]):
+        token, server = await setup_user_and_server(web=True)
+
+        url = reverse(url_name, args=[server.ae_title, *uids])
+        headers = {**_auth(token), "accept": WADO_NIFTI_ACCEPT}
+        with patch("adit.dicom_web.views.wado_retrieve_nifti") as wado_retrieve_nifti:
+            response = await AsyncClient().get(f"{url}?pseudonym=bad%5Cvalue", headers=headers)
+
+        assert response.status_code == 400
+        wado_retrieve_nifti.assert_not_called()
+
+
+class TestEmptyPseudonym:
+    @pytest.mark.asyncio
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        "resource",
+        [
+            f"studies/{STUDY_UID}",
+            f"studies/{STUDY_UID}/series/{SERIES_UID}",
+            f"studies/{STUDY_UID}/series/{SERIES_UID}/instances/{IMAGE_UID}",
+        ],
+    )
+    async def test_returns_400_instead_of_original_data(self, resource: str):
+        token, server = await setup_user_and_server(web=True)
+
+        with (
+            patch("adit.dicom_web.views.wado_retrieve") as wado_retrieve,
+            patch("adit.dicom_web.views.wado_retrieve_nifti") as wado_retrieve_nifti,
+        ):
+            for suffix, accept in [
+                ("", WADO_DICOM_ACCEPT),
+                ("/metadata", WADO_JSON_ACCEPT),
+                ("/nifti", WADO_NIFTI_ACCEPT),
+            ]:
+                for params in ["pseudonym=", "pseudonym=%20", "pseudonym=PSEUDO1&pseudonym="]:
+                    response = await AsyncClient().get(
+                        f"/api/dicom-web/{server.ae_title}/wadors/{resource}{suffix}?{params}",
+                        headers={**_auth(token), "accept": accept},
+                    )
+                    assert response.status_code == 400, (suffix, params)
+                    assert b"must not be empty" in response.content
+
+        wado_retrieve.assert_not_called()
+        wado_retrieve_nifti.assert_not_called()
 
 
 class TestRetrieveServerSupport:

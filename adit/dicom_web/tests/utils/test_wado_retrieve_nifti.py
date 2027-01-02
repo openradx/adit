@@ -1,9 +1,11 @@
 import asyncio
+import gzip
+import json
 import logging
 import tempfile
 import threading
 from io import BytesIO
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,6 +18,7 @@ from adit.core.errors import (
     RetriableDicomError,
 )
 from adit.core.models import DicomServer
+from adit.core.utils.testing_helpers import load_sample_dicoms
 from adit.dicom_web.errors import BadGatewayApiError, ServiceUnavailableApiError
 from adit.dicom_web.utils import wadors_utils
 
@@ -99,7 +102,7 @@ class TestWadoRetrieveNifti:
             fetched_series_uids.append(query["SeriesInstanceUID"])
             return [Dataset()]
 
-        async def fake_process_single_fetch(dicom_images):
+        async def fake_process_single_fetch(dicom_images, pseudonym):
             yield ("test.nii.gz", BytesIO(b"nifti"))
 
         monkeypatch.setattr(wadors_utils, "DicomOperator", FakeOperator)
@@ -203,7 +206,7 @@ class TestWadoRetrieveNifti:
             assert level == "SERIES"
             return [Dataset()]
 
-        async def fake_process_single_fetch(dicom_images):
+        async def fake_process_single_fetch(dicom_images, pseudonym):
             yield ("series.nii.gz", BytesIO(b"data"))
 
         monkeypatch.setattr(wadors_utils, "DicomOperator", lambda s: None)
@@ -231,7 +234,7 @@ class TestWadoRetrieveNifti:
             assert level == "IMAGE"
             return [Dataset()]
 
-        async def fake_process_single_fetch(dicom_images):
+        async def fake_process_single_fetch(dicom_images, pseudonym):
             yield ("image.nii.gz", BytesIO(b"data"))
 
         monkeypatch.setattr(wadors_utils, "DicomOperator", lambda s: None)
@@ -293,6 +296,95 @@ class TestWadoRetrieveNifti:
         with pytest.raises(BadGatewayApiError):
             async for _ in wadors_utils.wado_retrieve_nifti(_make_server(), query, "SERIES"):
                 pass
+
+
+# --- Pseudonymization, with real images and dcm2niix ---
+
+# What dcm2niix writes into the JSON file and a pseudonymization replaces
+REPLACED_KEYS = {
+    "InstitutionName",
+    "InstitutionAddress",
+    "InstitutionalDepartmentName",
+    "StationName",
+}
+
+
+class FakeSampleOperator:
+    """Provides the first MR series of the sample images instead of fetching it from a PACS."""
+
+    def __init__(self, server):
+        series: dict[str, list[Dataset]] = {}
+        for ds in load_sample_dicoms():
+            if ds.Modality == "MR":
+                series.setdefault(ds.SeriesInstanceUID, []).append(ds)
+        self.images = series[min(series)]
+
+    def find_series(self, query_ds):
+        yield _make_series_dataset(self.images[0].SeriesInstanceUID, "MR")
+
+    def fetch_series(self, callback, **kwargs):
+        for ds in self.images:
+            callback(ds)
+
+    def fetch_image(self, callback, **kwargs):
+        callback(self.images[0])
+
+
+async def _retrieve_samples(
+    level: Literal["STUDY", "SERIES", "IMAGE"], pseudonym: str | None
+) -> tuple[dict, bytes]:
+    """Get the content of the JSON and of the NIfTI file."""
+    query = {
+        "PatientID": "",
+        "StudyInstanceUID": "1.2",
+        "SeriesInstanceUID": "1.2.3",
+        "SOPInstanceUID": "1.2.3.4",
+    }
+    files = [
+        (filename, content.read())
+        async for filename, content in wadors_utils.wado_retrieve_nifti(
+            _make_server(), query, level, pseudonym
+        )
+    ]
+    sidecar, nifti = [content for filename, content in files if not filename.endswith("val")][:2]
+    return json.loads(sidecar), gzip.decompress(nifti)
+
+
+class TestPseudonymizedNifti:
+    @pytest.fixture(autouse=True)
+    def _use_samples(self, monkeypatch):
+        monkeypatch.setattr(wadors_utils, "DicomOperator", FakeSampleOperator)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", ["STUDY", "SERIES", "IMAGE"])
+    async def test_only_identifying_values_change(self, level: Literal["STUDY", "SERIES", "IMAGE"]):
+        original, original_nifti = await _retrieve_samples(level, None)
+        pseudonymized, pseudonymized_nifti = await _retrieve_samples(level, 'Pseudonym "\u00e4"')
+
+        assert "PatientID" not in original
+        assert pseudonymized.pop("PatientID") == 'Pseudonym "\u00e4"'
+        assert "DeidentificationMethod" not in original
+        assert pseudonymized.pop("DeidentificationMethod")
+        assert original.keys() == pseudonymized.keys()
+        changed = {key for key in original if original[key] != pseudonymized[key]}
+        assert changed == REPLACED_KEYS
+        # This one comes from a private element
+        assert "CoilCombinationMethod" in original
+        assert pseudonymized_nifti == original_nifti
+
+    @pytest.mark.asyncio
+    async def test_salt_makes_replaced_values_repeatable(self, settings):
+        settings.PSEUDONYMIZATION_SALT = ""
+        first, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        second, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        assert first["StationName"] != second["StationName"]
+
+        settings.PSEUDONYMIZATION_SALT = "a" * 32
+        first, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        second, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        other, _ = await _retrieve_samples("SERIES", "PSEUDO2")
+        assert first == second
+        assert first["StationName"] != other["StationName"]
 
 
 # --- _process_single_fetch tests ---

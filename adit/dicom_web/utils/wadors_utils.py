@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -176,17 +177,30 @@ async def wado_retrieve_nifti(
     source_server: DicomServer,
     query: dict[str, str],
     level: Literal["STUDY", "SERIES", "IMAGE"],
+    pseudonym: str | None = None,
 ) -> AsyncIterator[tuple[str, BytesIO]]:
     """Retrieve DICOM data and convert to NIfTI format.
 
     Returns the generated files (NIfTI, JSON, bval, bvec) as tuples of
-    (filename, file_content).
+    (filename, file_content). With a pseudonym, the DICOM data is pseudonymized before the
+    conversion and the JSON files contain the pseudonym as PatientID.
 
     For study-level requests, fetches each series individually to prevent
     loading the entire study into memory at once. Non-image series (SR, KO, PR)
     are skipped before fetching.
     """
     operator = DicomOperator(source_server)
+    # dcm2niix needs private elements, and only its output leaves the temporary folder
+    pseudonymizer = Pseudonymizer(seed=compute_seed(pseudonym), keep_private_elements=True)
+
+    def fetch(
+        fetch_query: dict[str, str], fetch_level: Literal["STUDY", "SERIES", "IMAGE"]
+    ) -> list[Dataset]:
+        dicom_images = _fetch_dicom_data(source_server, fetch_query, fetch_level)
+        if pseudonym:
+            for ds in dicom_images:
+                pseudonymizer.pseudonymize(ds, pseudonym)
+        return dicom_images
 
     try:
         if level == "STUDY":
@@ -215,17 +229,15 @@ async def wado_retrieve_nifti(
                     "SeriesInstanceUID": series.SeriesInstanceUID,
                 }
 
-                dicom_images = await sync_to_async(_fetch_dicom_data, thread_sensitive=False)(
-                    source_server, series_query, "SERIES"
+                dicom_images = await sync_to_async(fetch, thread_sensitive=False)(
+                    series_query, "SERIES"
                 )
 
-                async for filename, file_content in _process_single_fetch(dicom_images):
+                async for filename, file_content in _process_single_fetch(dicom_images, pseudonym):
                     yield filename, file_content
         else:
-            dicom_images = await sync_to_async(_fetch_dicom_data, thread_sensitive=False)(
-                source_server, query, level
-            )
-            async for filename, file_content in _process_single_fetch(dicom_images):
+            dicom_images = await sync_to_async(fetch, thread_sensitive=False)(query, level)
+            async for filename, file_content in _process_single_fetch(dicom_images, pseudonym):
                 yield filename, file_content
 
     except RetriableDicomError as err:
@@ -236,8 +248,18 @@ async def wado_retrieve_nifti(
         raise BadGatewayApiError(str(err)) from err
 
 
+def _add_patient_id(sidecar: bytes, pseudonym: str) -> bytes:
+    """Add the pseudonym to a JSON file of dcm2niix, which never contains a PatientID.
+
+    It is inserted as text, so that everything else stays exactly as dcm2niix wrote it.
+    """
+    start, rest = sidecar.split(b"{", 1)
+    return start + b'{\n\t"PatientID": ' + json.dumps(pseudonym).encode() + b"," + rest
+
+
 async def _process_single_fetch(
     dicom_images: list[Dataset],
+    pseudonym: str | None = None,
 ) -> AsyncIterator[tuple[str, BytesIO]]:
     """Convert a list of DICOM datasets to NIfTI format and yield the resulting files.
 
@@ -303,4 +325,6 @@ async def _process_single_fetch(
                     file_path = os.path.join(nifti_output_dir, files[file_type])
                     async with aiofiles.open(file_path, "rb") as f:
                         content = await f.read()
-                        yield files[file_type], BytesIO(content)
+                    if file_type == "json" and pseudonym:
+                        content = _add_patient_id(content, pseudonym)
+                    yield files[file_type], BytesIO(content)

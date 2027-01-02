@@ -212,7 +212,7 @@ The **ADIT Client** is a Python package (`adit-client`) that accesses the DICOMw
 
 - Query studies, series and images on a DICOM server (QIDO-RS)
 - Retrieve studies, series and images, optionally pseudonymized on the fly (WADO-RS)
-- Retrieve studies, series and images converted to NIfTI
+- Retrieve studies, series and images converted to NIfTI, also optionally pseudonymized
 - Store images on a DICOM server (STOW-RS)
 
 The client only covers the DICOMweb API. Selective, batch and mass transfer jobs cannot be created or managed with it; use the web interface for those.

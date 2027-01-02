@@ -7,6 +7,9 @@ from adit.core.validators import (
 
 
 def validate_pseudonym(pseudonym: str) -> None:
+    # Otherwise a missing value in a script would silently return the original data
+    if not pseudonym.strip():
+        raise ValidationError("Pseudonym must not be empty.")
     no_backslash_char_validator(pseudonym)
     no_control_chars_validator(pseudonym)
     no_wildcard_chars_validator(pseudonym)
