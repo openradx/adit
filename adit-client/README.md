@@ -82,7 +82,8 @@ NIfTI, returns `(filename, BytesIO)` tuples (the `iter_*` variants stream them):
 - `retrieve_nifti_image(ae_title, study_uid, series_uid, image_uid, pseudonym=None)`, `iter_nifti_image(...)`
 
 With a `pseudonym`, the server pseudonymizes the data before it converts it, and adds the pseudonym as
-`PatientID` to the JSON files. Servers with ADIT 0.57.0 or older ignore the pseudonym here.
+`PatientID` to the JSON files. An empty one raises `ValueError`, as above. Servers with ADIT 0.57.0 or
+older ignore the pseudonym here.
 
 ## License
 
