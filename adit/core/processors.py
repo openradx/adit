@@ -118,8 +118,11 @@ class TransferTaskProcessor(DicomTaskProcessor):
                 patient_folder = self._download_to_folder(Path(tmpdir))
 
             # 7z replaces the archive with a new one, so if several workers add their studies
-            # at the same time, only those of the last one are kept.
-            with pglock.advisory(f"{job._meta.label_lower}_{job.pk}_archive"):
+            # at the same time, only those of the last one are kept. By default, pglock goes on
+            # without the lock if the database refuses it, e.g. because of a lock_timeout.
+            with pglock.advisory(
+                f"{job._meta.label_lower}_{job.pk}_archive", side_effect=pglock.Raise
+            ):
                 if not archive_path.is_file():
                     self._create_archive(archive_path)
                 self._add_to_archive(archive_path, patient_folder)

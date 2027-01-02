@@ -1,11 +1,12 @@
 import subprocess
 from pathlib import Path
 
+import pglock
 import pytest
 import time_machine
 from adit_radis_shared.accounts.factories import UserFactory
 from adit_radis_shared.common.utils.testing_helpers import add_user_to_group
-from django.db import connection
+from django.db import OperationalError, connection
 from pydicom import Dataset
 from pydicom.dataset import FileMetaDataset
 from pydicom.uid import UID
@@ -232,6 +233,27 @@ def test_transfer_to_archive_is_locked_for_other_workers(mocker: MockerFixture, 
     processor.process()
 
     assert locks == [1, 1]  # INDEX.txt and the folder of the patient
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_fails_without_the_lock(mocker: MockerFixture, tmp_path: Path):
+    processor = _make_archive_processor(mocker, tmp_path)
+    lock = pglock.advisory(
+        f"example_app.exampletransferjob_{processor.transfer_task.job.pk}_archive"
+    )
+    other_worker = connection.copy()
+    try:
+        with other_worker.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s)", [lock.int_lock_id])
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL lock_timeout = '100ms'")
+
+        with pytest.raises(OperationalError, match="lock timeout"):
+            processor.process()
+    finally:
+        other_worker.close()
+
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.django_db
