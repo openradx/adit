@@ -176,6 +176,13 @@ def _list_archive(archive_path: Path, password: str) -> subprocess.CompletedProc
     )
 
 
+def _extract_image(archive_path: Path, password: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["7z", "e", "-so", "-r", f"-p{password}", str(archive_path), "*.dcm", "*.nii.gz"],
+        capture_output=True,
+    )
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("convert_to_nifti", [False, True])
 @pytest.mark.parametrize("archive_format", TransferJob.ArchiveFormat.values)
@@ -199,6 +206,11 @@ def test_transfer_to_archive(
     # Only 7z hides the names without the right password
     hidden = "1001" not in _list_archive(archive_path, "wrong").stdout
     assert hidden is (archive_format == TransferJob.ArchiveFormat.SEVEN_ZIP)
+    content = b"nifti" if convert_to_nifti else b"dicom"
+    assert _extract_image(archive_path, "mysecret").stdout == content
+    extracted = _extract_image(archive_path, "wrong")
+    assert extracted.returncode != 0
+    assert extracted.stdout != content
 
 
 @pytest.mark.django_db
@@ -213,6 +225,31 @@ def test_transfer_to_archive_adds_to_the_existing_one(mocker: MockerFixture, tmp
     listing = _list_archive(archive_path, "mysecret").stdout
     assert "Path = 1001" in listing
     assert "Path = 1002" in listing
+
+
+@pytest.mark.django_db
+def test_transfer_to_archive_keeps_nifti_files_of_similar_studies(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_archive_processor(mocker, tmp_path, convert_to_nifti=True)
+    first_task = processor.transfer_task
+    second_task = ExampleTransferTaskFactory.create(
+        source=first_task.source,
+        destination=first_task.destination,
+        patient_id=first_task.patient_id,
+        series_uids=[],
+        pseudonym="",
+        job=first_task.job,
+    )
+
+    # Both find a study with the same date, time and modalities. The second one is processed
+    # twice, as a retry must not add its files again.
+    for task in (first_task, second_task, second_task):
+        processor.transfer_task = task
+        processor.process()
+
+    (archive_path,) = tmp_path.iterdir()
+    assert _list_archive(archive_path, "mysecret").stdout.count("1-Head.nii.gz") == 2
 
 
 @pytest.mark.django_db

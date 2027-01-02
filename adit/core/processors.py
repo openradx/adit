@@ -111,7 +111,12 @@ class TransferTaskProcessor(DicomTaskProcessor):
 
         with tempfile.TemporaryDirectory(prefix="adit_") as tmpdir:
             if job.convert_to_nifti:
-                patient_folder = self._download_as_nifti(Path(tmpdir))
+                # The file names only contain the number and description of the series. In a
+                # folder, dcm2niix itself avoids the names of existing files, but in the archive
+                # 7z would replace those of a study with the same date, time and modalities.
+                patient_folder = self._download_as_nifti(
+                    Path(tmpdir), study_folder_suffix=f"-{self.transfer_task.pk}"
+                )
                 if not patient_folder:
                     return
             else:
@@ -159,7 +164,9 @@ class TransferTaskProcessor(DicomTaskProcessor):
         nifti_folder = Path(self.transfer_task.destination.dicomfolder.path)
         self._download_as_nifti(nifti_folder / self._create_destination_name())
 
-    def _download_as_nifti(self, download_folder: Path) -> Path | None:
+    def _download_as_nifti(
+        self, download_folder: Path, study_folder_suffix: str = ""
+    ) -> Path | None:
         """Download the study and store it as NIfTI files in the folder.
 
         Returns the folder of the patient, or None if there is nothing to convert.
@@ -209,7 +216,7 @@ class TransferTaskProcessor(DicomTaskProcessor):
             subfolders = [f for f in patient_folder.iterdir() if f.is_dir()]
             assert len(subfolders) == 1
             nifti_patient_folder = download_folder / patient_folder.name
-            nifti_folder = nifti_patient_folder / subfolders[0].name
+            nifti_folder = nifti_patient_folder / f"{subfolders[0].name}{study_folder_suffix}"
             converter = DicomToNiftiConverter()
             try:
                 converter.convert(patient_folder, nifti_folder)
