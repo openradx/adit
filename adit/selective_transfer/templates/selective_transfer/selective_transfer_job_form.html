@@ -1,5 +1,4 @@
 {% extends "selective_transfer/selective_transfer_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     New Selective Transfer Job
@@ -7,13 +6,7 @@
 {% block heading %}
     <c-page-heading title="New Selective Transfer Job">
         <c-slot name="left">
-            <button type="button"
-                    class="btn btn-info"
-                    hx-get="{% url 'selective_transfer_help' %}"
-                    hx-target="#htmx-dialog">
-                Help
-                {% bootstrap_icon "question-circle" %}
-            </button>
+            <c-help-button url="{% url 'selective_transfer_help' %}" />
         </c-slot>
         <c-slot name="right">
             <a href="{% url 'selective_transfer_job_list' %}"
@@ -37,7 +30,8 @@
           method="post"
           action=""
           novalidate>
-        {% crispy form %}
+        {% csrf_token %}
+        {% include "selective_transfer/_query_form.html" %}
         <input type="submit" name="action" value="query" class="d-none" />
         <input type="submit" name="action" value="reset" class="d-none" />
         <div id="response">

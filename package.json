@@ -1,5 +1,5 @@
 {
   "dependencies": {
-    "dicom-web-anonymizer": "^0.3.0"
+    "@openradx/dicom-anonymizer": "0.4.0"
   }
 }

@@ -21,8 +21,6 @@ app.command()(commands.compose_build)
 app.command()(commands.compose_pull)
 app.command()(commands.compose_up)
 app.command()(commands.compose_down)
-app.command()(commands.stack_deploy)
-app.command()(commands.stack_rm)
 app.command()(commands.lint)
 app.command()(commands.format_code)
 app.command()(commands.test)
@@ -52,7 +50,7 @@ def populate_orthancs(
     if reset:
         cmd += " --reset"
 
-    helper.execute_cmd(cmd)
+    helper.execute_cmd(cmd, env=helper.get_compose_env())
 
 
 @app.command()
@@ -69,11 +67,11 @@ def copy_statics():
             target_file = os.path.join(target_folder, filename)
             shutil.copy(file, target_file)
 
-    for file in glob("node_modules/dcmjs/build/dcmjs.js*"):
+    for file in glob("node_modules/dcmjs/dist/dcmjs.js*"):
         copy_file(file)
     for file in glob("node_modules/dicomweb-client/build/dicomweb-client.js*"):
         copy_file(file)
-    for file in glob("node_modules/dicom-web-anonymizer/dist/dicom-web-anonymizer.*"):
+    for file in glob("node_modules/@openradx/dicom-anonymizer/dist/dicom-anonymizer.js*"):
         copy_file(file)
 
     print("Done.")

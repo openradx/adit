@@ -170,3 +170,17 @@ data.
 """
 
 assert len(StoragePresentationContexts) <= 120
+
+UncompressedStoragePresentationContexts = [
+    build_context(uid, _uncompressed_transfer_syntaxes)
+    for uid in sorted(_image_storage + _non_image_storage)
+]
+"""Presentation contexts to send uncompressed images.
+
+An SCP accepts only one transfer syntax per context. If it chose a compressed one, the
+uncompressed images couldn't be sent, and vice versa. So each compressed transfer syntax has to
+be offered in a context of its own.
+"""
+
+MAX_PRESENTATION_CONTEXTS = 128
+"""How many presentation contexts an association can have."""

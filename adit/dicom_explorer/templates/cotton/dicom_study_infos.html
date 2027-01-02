@@ -1,0 +1,26 @@
+<c-vars :server="None" :patient="None" :study="None" />
+{% load bootstrap_icon combine_datetime join_if_list from common_extras %}
+{% load explorer_url from dicom_explorer_extras %}
+<dl class="row card-body mb-0">
+    <c-detail-row label="Study Instance UID">
+        {{ study.StudyInstanceUID }}
+        {% explorer_url server.id patient.PatientID study.StudyInstanceUID as study_url %}
+        <a href="{{ study_url }}">{% bootstrap_icon "box-arrow-in-down-right" %}</a>
+    </c-detail-row>
+    <c-detail-row label="Accession Number">
+        {{ study.AccessionNumber|default:"—" }}
+    </c-detail-row>
+    <c-detail-row label="Study Date/Time">
+        {% combine_datetime study.StudyDate study.StudyTime as study_datetime %}
+        {{ study_datetime|date:"SHORT_DATETIME_FORMAT" }}
+    </c-detail-row>
+    <c-detail-row label="Study Description">
+        {{ study.StudyDescription|default:"—" }}
+    </c-detail-row>
+    <c-detail-row label="Modalities">
+        {{ study.ModalitiesInStudy|join_if_list:", "|default:"—" }}
+    </c-detail-row>
+    <c-detail-row label="# Images">
+        {{ study.NumberOfStudyRelatedInstances|default_if_none:"—" }}
+    </c-detail-row>
+</dl>

@@ -46,7 +46,7 @@ def test_urgent_batch_query_with_dimse_server(page: Page, live_server: LiveServe
     page.get_by_label("Project name").fill("Test query")
     page.get_by_label("Project description").fill("Just a test query.")
     page.get_by_label("Batch file*", exact=True).set_input_files(files=[batch_file])
-    page.locator('input:has-text("Create job")').click()
+    page.get_by_role("button", name="Create Job").click()
 
     run_worker_once()
     page.reload()
@@ -82,7 +82,7 @@ def test_urgent_batch_query_with_dicomweb_server(page: Page, live_server: LiveSe
     page.get_by_label("Project name").fill("Test query")
     page.get_by_label("Project description").fill("Just a test query.")
     page.get_by_label("Batch file*", exact=True).set_input_files(files=[batch_file])
-    page.locator('input:has-text("Create job")').click()
+    page.get_by_role("button", name="Create Job").click()
 
     run_worker_once()
     page.reload()

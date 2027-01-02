@@ -2,6 +2,18 @@
 
 // Keep those variables in sync with the ones in the Django view
 const UPLOAD_DESTINATION = "upload_destination";
+
+// dcmjs gets the data of the file from here for each frame of a compressed image, and would copy
+// the whole file each time. That blocks the page for seconds if there are many frames.
+// Remove this when https://github.com/dcmjs-org/dcmjs/issues/710 is fixed.
+Object.defineProperty(dcmjs.data.ReadBufferStream.prototype, "buffer", {
+  get() {
+    const [buffer, ...others] = this.view.buffers;
+    const isWholeFile = others.length === 0 && buffer?.byteLength === this.size;
+    return isWholeFile ? buffer : this.getBuffer();
+  },
+});
+
 /**
  * Alpine.js component for the selective transfer job form.
  * @param {HTMLElement} formEl
@@ -21,8 +33,10 @@ function UploadJobForm(formEl) {
     uploadCompleteTextVisible: false,
 
     initUploadForm: function () {
-      document.body.addEventListener("chooseFolder", () => {
-        this.chooseFolder();
+      document.body.addEventListener("chooseFolder", (event) => {
+        // @ts-ignore
+        const { pseudonym, seed } = event.detail;
+        this.chooseFolder(pseudonym, seed);
       });
       document.body.addEventListener("htmx:afterSwap", (event) => {
         // @ts-ignore
@@ -98,12 +112,12 @@ function UploadJobForm(formEl) {
       this.toggleUploadButtonVisibility();
     },
 
-    chooseFolder: function () {
+    chooseFolder: function (pseudonym, seed) {
       const files = this.getFiles();
-      this.loadFiles(files);
+      this.loadFiles(files, pseudonym, seed);
     },
 
-    loadFiles: async function (files) {
+    loadFiles: async function (files, pseudonym, seed) {
       const destinationSelect = formEl.querySelector('[name="destination"]');
 
       if (!(destinationSelect instanceof HTMLSelectElement)) {
@@ -127,7 +141,7 @@ function UploadJobForm(formEl) {
           const checker = await this.isValidSeries(files);
 
           if (checker) {
-            const anon = await this.createAnonymizer();
+            const anon = createUploadAnonymizer(seed, getAnonymizerRules());
 
             this.buttonVisible = false;
             this.stopUploadVar = false;
@@ -146,19 +160,14 @@ function UploadJobForm(formEl) {
               const dicomData = dcmjs.data.DicomMessage.readFile(set, {
                 ignoreErrors: true,
               });
-              const pseudonym = formEl.querySelector('[name="pseudonym"]');
-
-              if (!(pseudonym instanceof HTMLInputElement)) {
-                throw new Error(
-                  "pseudonym must be an instance of HTMLInputElement"
-                );
+              // dcmjs writes all text as UTF-8, but only corrects an existing character set
+              if (!dicomData.dict["00080005"]?.Value?.[0]) {
+                dicomData.upsertTag("00080005", "CS", ["ISO_IR 192"]);
               }
-              let newPatientID = pseudonym.value;
-
               await anon.anonymize(dicomData);
-              dicomData.upsertTag("00100020", "LO", [newPatientID]); // replace PatientID
+              dicomData.upsertTag("00100020", "LO", [pseudonym]); // replace PatientID
               dicomData.upsertTag("00100010", "PN", [
-                { Alphabetic: newPatientID },
+                { Alphabetic: pseudonym },
               ]); // replace PatientName
               const anonymized_set = await dicomData.write();
 
@@ -244,30 +253,6 @@ function UploadJobForm(formEl) {
       }, 5000);
     },
 
-    createAnonymizer: async () => {
-      const seedElement = document.getElementById("anon-seed-json");
-      if (!seedElement) {
-        throw new Error("anon-seed-json element does not exist");
-      }
-      const seedText = seedElement.textContent;
-      if (!seedText) {
-        throw new Error("anon-seed-json element is empty");
-      }
-      let seed = JSON.parse(seedText);
-      if (seed == null || Object.keys(seed).length === 0) {
-        throw new Error("Anonymizer seed must not be empty");
-      }
-      const encoder = new TextEncoder();
-      const seedData = encoder.encode(seed + document.cookie);
-      const hashBuffer = await crypto.subtle.digest("SHA-256", seedData);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const hashHex = hashArray
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-
-      return new Anonymizer({ seed: hashHex });
-    },
-
     traverseDirectory: async function (item, files) {
       if (item.isFile) {
         const file = await new Promise((resolve, reject) => {
@@ -323,14 +308,19 @@ function UploadJobForm(formEl) {
         const patIDTagNumber = "00100020";
         const patNameTagNumber = "00100010";
         const patBirthdateTagNumber = "00100030";
+        const pixelDataTagNumber = "7FE00010";
 
         const dcm = dcmjs.data.DicomMessage.readFile(set, {
           ignoreErrors: true,
+          // Not needed here, and by far the largest part of the file
+          untilTag: pixelDataTagNumber,
         });
 
-        const patientID = dcm.dict[patIDTagNumber]?.Value[0];
-        if (patientID != null) {
-          patientIDs.add(patientID);
+        // Empty IDs and birth dates, which dcmjs reads as elements without a value, count, too:
+        // If all files have them, they are accepted, but not together with other ones.
+        const patientID = dcm.dict[patIDTagNumber];
+        if (patientID) {
+          patientIDs.add(patientID.Value[0] ?? "");
         }
 
         const patientName = dcm.dict[patNameTagNumber]?.Value[0]?.Alphabetic;
@@ -338,9 +328,9 @@ function UploadJobForm(formEl) {
           patientNames.add(patientName);
         }
 
-        const patientBirthdate = dcm.dict[patBirthdateTagNumber]?.Value[0];
-        if (patientBirthdate != null) {
-          patientBirthdates.add(patientBirthdate);
+        const patientBirthdate = dcm.dict[patBirthdateTagNumber];
+        if (patientBirthdate) {
+          patientBirthdates.add(patientBirthdate.Value[0] ?? "");
         }
       }
 
@@ -353,6 +343,9 @@ function UploadJobForm(formEl) {
     },
   };
 }
+
+const getAnonymizerRules = () =>
+  JSON.parse(document.getElementById("anonymizer-rules").textContent);
 
 const uploadData = async (data) => {
   const formData = new FormData();

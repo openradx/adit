@@ -2,6 +2,40 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from adit_client.client import AditClient
+from dicomweb_client import DICOMwebClient
+from pytest_mock import MockerFixture
+
+NIFTI_METHODS = [
+    ("retrieve_nifti_study", ("1.2",)),
+    ("iter_nifti_study", ("1.2",)),
+    ("retrieve_nifti_series", ("1.2", "1.2.3")),
+    ("iter_nifti_series", ("1.2", "1.2.3")),
+    ("retrieve_nifti_image", ("1.2", "1.2.3", "1.2.3.4")),
+    ("iter_nifti_image", ("1.2", "1.2.3", "1.2.3.4")),
+]
+
+
+@pytest.mark.parametrize(("method", "uids"), NIFTI_METHODS)
+@pytest.mark.parametrize(
+    ("pseudonym", "params"), [("PSEUDO1", {"pseudonym": "PSEUDO1"}), (None, {})]
+)
+def test_sends_pseudonym(
+    mocker: MockerFixture,
+    method: str,
+    uids: tuple[str, ...],
+    pseudonym: str | None,
+    params: dict[str, str],
+):
+    dicomweb_client = mocker.create_autospec(DICOMwebClient, instance=True)
+    dicomweb_client._decode_multipart_message.return_value = []
+    client = AditClient("http://localhost", "token")
+    mocker.patch.object(client, "_create_dicom_web_client", return_value=dicomweb_client)
+
+    # The iter_* methods are generators that only send the request once consumed.
+    list(getattr(client, method)("ORTHANC1", *uids, pseudonym=pseudonym))
+
+    dicomweb_client._http_get.assert_called_once()
+    assert dicomweb_client._http_get.call_args.kwargs["params"] == params
 
 
 class TestExtractFilename:

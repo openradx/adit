@@ -1,4 +1,10 @@
+import asyncio
+import threading
+from datetime import date, time
 from functools import partial
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
@@ -10,10 +16,13 @@ from asgiref.sync import async_to_sync
 from django.db import close_old_connections, connections
 from django.test.client import AsyncRequestFactory
 from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian
 from pytest_mock import MockerFixture
 from rest_framework.exceptions import NotFound
 
 from adit.core.factories import DicomServerFactory
+from adit.core.types import StudyParams
 from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.dicom_dataset import ResultDataset
 from adit.selective_transfer.utils.dicom_downloader import DicomDownloader
@@ -27,6 +36,21 @@ def _series(series_uid: str, modality: str) -> ResultDataset:
     ds.SeriesNumber = 1
     ds.Modality = modality
     return ResultDataset(ds)
+
+
+def _image(instance_number: int) -> Dataset:
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.SOPClassUID = CTImageStorage
+    ds.SOPInstanceUID = f"1.2.3.4.{instance_number}"
+    ds.StudyInstanceUID = "1.2.3"
+    ds.SeriesInstanceUID = "1.2.3.4"
+    ds.SeriesNumber = 1
+    ds.SeriesDescription = "Test"
+    ds.Modality = "CT"
+    ds.PatientID = "1001"
+    return ds
 
 
 @pytest.fixture
@@ -149,9 +173,7 @@ def test_fetch_put_study_rechecks_access_and_raises_not_found(
     user = user_with_download_rights
     server = DicomServerFactory.create()  # not granted -> inaccessible
 
-    operator_cls = mocker.patch(
-        "adit.selective_transfer.utils.dicom_downloader.DicomOperator"
-    )
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
 
     downloader = DicomDownloader(server_id=str(server.pk))
     with pytest.raises(NotFound, match=r"Invalid DICOM server\."):
@@ -195,3 +217,218 @@ def test_fetch_put_study_fetches_whole_study_without_pseudonym(
     operator_mock.fetch_study.assert_called_once()
     operator_mock.find_series.assert_not_called()
     operator_mock.fetch_series.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("salt", "same_uids"), [("my-salt", True), ("", False)])
+async def test_retrieve_study_pseudonymizes_alike_only_with_salt(
+    mocker: MockerFixture, settings, salt: str, same_uids: bool
+):
+    settings.PSEUDONYMIZATION_SALT = salt
+    study_params: StudyParams = {
+        "study_date": date(2019, 9, 23),
+        "study_time": time(8, 0),
+        "study_modalities": ["CT"],
+        "pseudonym": "PSEUDO1",
+        "trial_protocol_id": None,
+        "trial_protocol_name": None,
+    }
+
+    async def download() -> Dataset:
+        downloader = DicomDownloader(server_id="1")
+        fetch_put_study = mocker.patch.object(downloader, "_fetch_put_study")
+        await downloader.retrieve_study(
+            user=mocker.MagicMock(),
+            patient_id="1001",
+            study_uid="1.2.3.4",
+            study_params=study_params,
+        )
+        await asyncio.gather(*downloader._tasks)
+
+        ds = Dataset()
+        ds.StudyInstanceUID = "1.2.3.4"
+        ds.SeriesInstanceUID = "1.2.3.4.5"
+        ds.SOPInstanceUID = "1.2.3.4.5.6"
+        ds.file_meta = FileMetaDataset()
+        fetch_put_study.call_args.kwargs["modifier"](ds)
+        return ds
+
+    first = await download()
+    second = await download()
+
+    assert first.StudyInstanceUID != "1.2.3.4"
+    assert (first.StudyInstanceUID == second.StudyInstanceUID) is same_uids
+    assert (first.SeriesInstanceUID == second.SeriesInstanceUID) is same_uids
+    assert (first.SOPInstanceUID == second.SOPInstanceUID) is same_uids
+
+
+def _start_download(downloader: DicomDownloader, mocker: MockerFixture):
+    return downloader.download_study(
+        user=mocker.MagicMock(),
+        patient_id="1001",
+        study_uid="1.2.3",
+        study_params={
+            "pseudonym": "",
+            "trial_protocol_id": "",
+            "trial_protocol_name": "",
+            "study_date": date(2024, 1, 1),
+            "study_time": time(1, 2, 3),
+            "study_modalities": ["CT"],
+        },
+        download_folder=Path("download"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_download_contains_all_images_when_fetching_is_faster_than_zipping(
+    mocker: MockerFixture,
+):
+    image_count = 1500
+    all_fetched = threading.Event()
+
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, image_count + 1):
+            callback(_image(i))
+        all_fetched.set()
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    # Zipping only starts with wait_until_ready, so all images are waiting in the queue by then
+    assert await asyncio.to_thread(all_fetched.wait, 30)
+    await downloader.wait_until_ready()
+    content = b"".join([chunk async for chunk in stream])
+
+    names = ZipFile(BytesIO(content)).namelist()
+    assert len(set(names)) == image_count
+    assert not any("error.txt" in name for name in names)
+
+
+@pytest.mark.asyncio
+async def test_download_contains_all_images_when_fetching_ends_at_once(mocker: MockerFixture):
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, 11):
+            callback(_image(i))
+
+    def run_at_once(func, thread_sensitive):
+        async def call(**kwargs):
+            return func(**kwargs)
+
+        return call
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+    # The fetch is done before the task that waits for its end has started
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.sync_to_async", run_at_once)
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    await downloader.wait_until_ready()
+    content = b"".join([chunk async for chunk in stream])
+
+    names = ZipFile(BytesIO(content)).namelist()
+    assert len(names) == 10
+    assert not any("error.txt" in name for name in names)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_started", [True, False])
+async def test_aborted_download_keeps_no_images(mocker: MockerFixture, has_started: bool):
+    aborted = threading.Event()
+    all_fetched = threading.Event()
+
+    def fetch_study(patient_id, study_uid, callback):
+        if has_started:
+            for i in range(1, 11):
+                callback(_image(i))
+        aborted.wait(30)
+        for i in range(11, 21):
+            callback(_image(i))
+        all_fetched.set()
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+    operator_cls.return_value.abort.side_effect = aborted.set
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    try:
+        if has_started:
+            await downloader.wait_until_ready()
+            await anext(stream)
+            await stream.aclose()
+        else:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(downloader.wait_until_ready(), 0.1)
+        assert await asyncio.to_thread(aborted.wait, 5), "The fetch was not aborted."
+    finally:
+        aborted.set()
+
+    assert await asyncio.to_thread(all_fetched.wait, 30)
+    # Let the event loop run what the fetching thread scheduled
+    await asyncio.sleep(0.1)
+    queued = [downloader.queue.get_nowait() for _ in range(downloader.queue.qsize())]
+    assert [ds for ds in queued if ds is not None] == []
+
+
+@pytest.mark.asyncio
+async def test_aborted_download_keeps_end_marker_when_all_images_were_fetched(
+    mocker: MockerFixture,
+):
+    def fetch_study(patient_id, study_uid, callback):
+        for i in range(1, 11):
+            callback(_image(i))
+
+    mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+    operator_cls.return_value.fetch_study.side_effect = fetch_study
+
+    downloader = DicomDownloader(server_id="1")
+    stream = _start_download(downloader, mocker)
+    await downloader.wait_until_ready()
+    await anext(stream)
+    # The fetching tasks have ended, so nobody else adds the marker again
+    await asyncio.gather(*downloader._tasks)
+    await stream.aclose()
+
+    assert downloader.queue.get_nowait() is None
+
+
+@pytest.mark.asyncio
+async def test_download_aborted_before_the_fetch_starts_fetches_nothing(mocker: MockerFixture):
+    aborted = threading.Event()
+    ended = threading.Event()
+
+    server_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomServer")
+    operator_cls = mocker.patch("adit.selective_transfer.utils.dicom_downloader.DicomOperator")
+
+    def get_server(**kwargs):
+        aborted.wait(10)
+        return mocker.MagicMock()
+
+    server_cls.objects.accessible_by_user.return_value.get.side_effect = get_server
+    downloader = DicomDownloader(server_id="1")
+    fetch_put_study = downloader._fetch_put_study
+
+    def fetch(*args, **kwargs):
+        try:
+            fetch_put_study(*args, **kwargs)
+        finally:
+            ended.set()
+
+    mocker.patch.object(downloader, "_fetch_put_study", side_effect=fetch)
+    _start_download(downloader, mocker)
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(downloader.wait_until_ready(), 0.1)
+    finally:
+        aborted.set()
+
+    assert await asyncio.to_thread(ended.wait, 5)
+    operator_cls.assert_called_once()
+    operator_cls.return_value.fetch_study.assert_not_called()

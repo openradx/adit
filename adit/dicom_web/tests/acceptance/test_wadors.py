@@ -1,3 +1,4 @@
+import json
 from http import HTTPStatus
 from io import BytesIO
 from typing import cast
@@ -697,6 +698,36 @@ def test_retrieve_nifti_study(channels_live_server: ChannelsLiveServer):
         assert isinstance(content, BytesIO)
         data = content.read()
         assert len(data) > 0, f"File {filename} should not be empty"
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_retrieve_nifti_study_with_pseudonym(channels_live_server: ChannelsLiveServer):
+    setup_dimse_orthancs()
+
+    _, group, token = create_user_with_dicom_web_group_and_token()
+    server = DicomServer.objects.get(ae_title="ORTHANC1")
+    grant_access(group, server, source=True)
+    adit_client = AditClient(server_url=channels_live_server.url, auth_token=token)
+
+    metadata = load_sample_dicoms_metadata("1001")
+    study_uid: str = metadata["StudyInstanceUID"].iloc[0]
+
+    original = adit_client.retrieve_nifti_study(server.ae_title, study_uid)
+    pseudonymized = adit_client.retrieve_nifti_study(server.ae_title, study_uid, "Test Pseudonym")
+
+    assert [name for name, _ in pseudonymized] == [name for name, _ in original]
+    sidecars = [
+        (json.load(content), json.load(pseudonymized_content))
+        for (name, content), (_, pseudonymized_content) in zip(original, pseudonymized)
+        if name.endswith(".json")
+    ]
+    assert sidecars
+    for sidecar, pseudonymized_sidecar in sidecars:
+        assert "PatientID" not in sidecar
+        assert pseudonymized_sidecar["PatientID"] == "Test Pseudonym"
+        assert pseudonymized_sidecar["InstitutionName"] != sidecar["InstitutionName"]
 
 
 @pytest.mark.acceptance

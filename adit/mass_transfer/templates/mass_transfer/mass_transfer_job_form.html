@@ -1,5 +1,4 @@
 {% extends "mass_transfer/mass_transfer_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     New Mass Transfer Job
@@ -12,9 +11,6 @@
             border: 1px solid #ced4da;
             border-radius: 0.375rem;
             font-size: 0.85em;
-            height: auto;
-            min-height: 200px;
-            max-height: 400px;
         }
         [data-bs-theme="dark"] .CodeMirror {
             background: #1e1e1e;
@@ -69,9 +65,109 @@
     </c-page-heading>
 {% endblock heading %}
 {% block content %}
-    {% crispy form %}
-{% endblock content %}
-{% block script %}
-    {{ block.super }}
+    {# The editor starts in a script right behind its text area, so it must be loaded before the form #}
     {{ form.media.js }}
-{% endblock script %}
+    <form method="post" x-data="massTransferJobForm()">
+        {% csrf_token %}
+        <c-form-errors :form="form" />
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Transfer scope</div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.source" @change="onSourceChange($event)" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.destination"
+                                      x-init="initDestination($el)"
+                                      @change="onDestinationChange($event)" />
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.start_date" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.end_date" />
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.partition_granularity"
+                                      @change="onGranularityChange($event)" />
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <c-form-field :field="form.convert_to_nifti" ::disabled="!isDestinationFolder" />
+                    </div>
+                    <div class="col-md-6">
+                        <c-form-field :field="form.send_finished_mail"
+                                      @change="onSendFinishedMailChange($event)" />
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Pseudonymization</div>
+            <div class="card-body">
+                <c-form-field :field="form.pseudonymize" x-model="pseudonymize" />
+                <fieldset x-show="pseudonymize">
+                    <legend class="fs-6">{{ form.pseudonyms.label }}</legend>
+                    {% for radio in form.pseudonyms %}
+                        <div class="form-check mb-3">
+                            <input type="radio"
+                                   name="{{ radio.data.name }}"
+                                   value="{{ radio.data.value }}"
+                                   id="{{ radio.id_for_label }}"
+                                   class="form-check-input"
+                                   aria-describedby="{{ radio.id_for_label }}_helptext"
+                                   x-model="pseudonyms"
+                                   {% if radio.data.selected %}checked{% endif %}>
+                            <label for="{{ radio.id_for_label }}"
+                                   class="form-check-label">{{ radio.choice_label }}</label>
+                            <div id="{{ radio.id_for_label }}_helptext" class="form-text mt-0">
+                                {% if radio.data.value == "new" %}
+                                    A patient has the same pseudonym in all studies of this job, but a different one in
+                                    other jobs.
+                                {% elif radio.data.value == "previous_job" %}
+                                    For more data of the same project. The data of both jobs can then be linked.
+                                {% elif radio.data.value == "salt" %}
+                                    For the salt of another job. You find it on the page of that job.
+                                {% elif radio.data.value == "random" %}
+                                    Each study is pseudonymized on its own, even for the same patient. The remaining data can
+                                    still give hints that studies belong together.
+                                {% endif %}
+                            </div>
+                            {# A disabled control is not submitted, so it can't cause an error that nobody sees #}
+                            {% if radio.data.value == "previous_job" %}
+                                <div class="mt-2" x-show="showPreviousJob">
+                                    <c-form-field :field="form.previous_job"
+                                                  :show-label="False"
+                                                  aria-label="Previous job"
+                                                  ::disabled="!showPreviousJob" />
+                                </div>
+                            {% elif radio.data.value == "salt" %}
+                                <div class="mt-2" x-show="showSalt">
+                                    <c-form-field :field="form.pseudonym_salt"
+                                                  :show-label="False"
+                                                  aria-label="Pseudonym salt"
+                                                  placeholder="Pseudonym salt"
+                                                  ::disabled="!showSalt" />
+                                </div>
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+                    {% for error in form.pseudonyms.errors %}<div class="text-danger fw-bold">{{ error }}</div>{% endfor %}
+                </fieldset>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Filters</div>
+            <div class="card-body">
+                <c-form-field :field="form.filters_json" />
+            </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Create Job</button>
+    </form>
+{% endblock content %}

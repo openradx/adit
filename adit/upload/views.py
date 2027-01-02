@@ -5,7 +5,6 @@ from typing import Any
 
 from adit_radis_shared.common.types import AuthenticatedHttpRequest
 from asgiref.sync import sync_to_async
-from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import (
     LoginRequiredMixin,
@@ -24,6 +23,8 @@ from adit.core.utils.dicom_utils import read_dataset
 from adit.core.views import BaseUpdatePreferencesView
 
 from .forms import UploadForm
+from .utils.anonymizer_rules import get_anonymizer_rules
+from .utils.anonymizer_seed import derive_anonymizer_seed
 
 UPLOAD_SOURCE = "upload_source"
 UPLOAD_DESTINATION = "upload_destination"
@@ -48,11 +49,6 @@ class UploadCreateView(
     permission_required = "upload.can_upload_data"
     request: AuthenticatedHttpRequest
 
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["anon_seed"] = settings.ANONYMIZATION_SEED
-        return context
-
     def get_form_kwargs(self) -> dict[str, Any]:
         kwargs = super().get_form_kwargs()
         kwargs["action"] = self.request.POST.get("action")
@@ -74,6 +70,11 @@ class UploadCreateView(
 
         return initial
 
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        context["anonymizer_rules"] = get_anonymizer_rules()
+        return context
+
     def post(self, request: AuthenticatedHttpRequest, *args, **kwargs):
         if not request.htmx:
             raise SuspiciousOperation("Only accessible by HTMX")
@@ -84,13 +85,18 @@ class UploadCreateView(
             action="transfer",
         )
         if form.is_valid():
+            pseudonym = form.cleaned_data["pseudonym"]
             return trigger_client_event(
-                render(request, "upload/upload_job_form_swappable.html", {"form": form}),
+                render(request, "upload/_upload_job_form.html", {"form": form}),
                 "chooseFolder",
+                {
+                    "pseudonym": pseudonym,
+                    "seed": derive_anonymizer_seed(request.user, pseudonym),
+                },
             )
 
         else:
-            return render(request, "upload/upload_job_form_swappable.html", {"form": form})
+            return render(request, "upload/_upload_job_form.html", {"form": form})
 
 
 @login_required

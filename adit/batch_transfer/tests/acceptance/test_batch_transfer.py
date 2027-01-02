@@ -65,7 +65,7 @@ def test_unpseudonymized_urgent_batch_transfer(
     page.get_by_label("Project description").fill("Just a test transfer.")
     page.get_by_label("Ethics committee approval").fill("I have it, I swear.")
     page.get_by_label("Batch file*", exact=True).set_input_files(files=[batch_file])
-    page.locator('input:has-text("Create job")').click()
+    page.get_by_role("button", name="Create Job").click()
 
     run_worker_once()
     page.reload()
@@ -123,7 +123,7 @@ def test_unpseudonymized_urgent_batch_transfer_and_convert_to_nifti(
         )
         page.get_by_label("Ethics committee approval").fill("I have it, I swear.")
         page.get_by_label("Batch file*", exact=True).set_input_files(files=[batch_file])
-        page.locator('input:has-text("Create job")').click()
+        page.get_by_role("button", name="Create Job").click()
 
         # Extract the job ID from the URL
         current_url = page.url

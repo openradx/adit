@@ -13,9 +13,10 @@ from adit_radis_shared.common.utils.testing_helpers import (
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
 
-from adit.core.factories import DicomFolderFactory
+from adit.core.factories import DicomFolderFactory, DicomServerFactory
 from adit.core.utils.auth_utils import grant_access
 from adit.core.utils.testing_helpers import setup_dicomweb_orthancs, setup_dimse_orthancs
+from adit.mass_transfer.factories import MassTransferJobFactory
 from adit.mass_transfer.models import MassTransferJob
 from adit.mass_transfer.utils.testing_helpers import create_mass_transfer_group
 
@@ -59,7 +60,7 @@ def _fill_mass_transfer_form(
         filters_json,
     )
 
-    page.locator('input:has-text("Create Job")').click()
+    page.get_by_role("button", name="Create Job").click()
 
 
 def _run_mass_transfer_workers():
@@ -119,6 +120,10 @@ def test_pseudonymized_mass_transfer_to_server(
     grant_access(group, orthancs[1], destination=True)
 
     page.goto(live_server.url + "/mass-transfer/jobs/new/")
+    # Without can_transfer_unpseudonymized pseudonymization can't be switched off.
+    expect(page.get_by_label("Pseudonymize")).to_be_checked()
+    expect(page.get_by_label("Pseudonymize")).to_be_disabled()
+    expect(page.get_by_label("New pseudonyms for this job")).to_be_checked()
     _fill_mass_transfer_form(page, pseudonymize=True)
 
     _run_mass_transfer_workers()
@@ -200,3 +205,45 @@ def test_mass_transfer_to_folder_with_nifti_conversion(
         for nifti_file in nifti_files:
             img = nib.load(nifti_file)
             assert img is not None, f"Invalid NIfTI file: {nifti_file}"
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_job_with_same_pseudonyms_as_previous_job(page: Page, live_server: LiveServer):
+    user = create_and_login_example_user(page, live_server.url)
+    group = create_mass_transfer_group()
+    add_user_to_group(user, group)
+    add_permission(group, MassTransferJob, "can_transfer_unpseudonymized")
+    grant_access(group, DicomServerFactory.create(name="PACS"), source=True)
+    grant_access(group, DicomFolderFactory.create(name="Downloads"), destination=True)
+    previous = MassTransferJobFactory.create(owner=user, pseudonym_salt="old-salt")
+
+    page.goto(live_server.url + "/mass-transfer/jobs/new/")
+    previous_job = page.get_by_label("Previous job", exact=True)
+    salt = page.get_by_label("Pseudonym salt", exact=True)
+    expect(page.get_by_label("New pseudonyms for this job")).to_be_checked()
+    expect(previous_job).to_be_hidden()
+    expect(salt).to_be_hidden()
+    page.get_by_label("Pseudonyms from a specific salt").check()
+    expect(salt).to_be_visible()
+    page.get_by_label("Same pseudonyms as in one of your previous jobs").check()
+    expect(salt).to_be_hidden()
+    page.get_by_label("Pseudonymize").uncheck()
+    expect(previous_job).to_be_hidden()
+    page.get_by_label("Pseudonymize").check()
+    previous_job.select_option(str(previous.pk))
+
+    # The server rejects the date range and shows the form again
+    page.get_by_label("Source").select_option(label="DICOM Server PACS")
+    page.get_by_label("Destination").select_option(label="DICOM Folder Downloads")
+    page.get_by_label("Start date").fill("2024-01-02")
+    page.get_by_label("End date").fill("2024-01-01")
+    page.get_by_text("Create Job").click()
+    expect(page.get_by_text("End date must be on or after the start date.").first).to_be_visible()
+    expect(previous_job).to_have_value(str(previous.pk))
+    expect(salt).to_be_hidden()
+
+    page.get_by_label("End date").fill("2024-01-02")
+    page.get_by_text("Create Job").click()
+    expect(page.get_by_text("old-salt")).to_be_visible()

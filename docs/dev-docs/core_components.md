@@ -147,7 +147,7 @@ The DicomOperator provides several key methods that are reused across all ADIT a
 
 **Lifecycle and Diagnostics**:
 
-- `abort()` - Abort the running operation (used when a query or task is canceled)
+- `abort()` - Abort the running operation from another thread, e.g. when a query is canceled or the client of a download or a WADO-RS request disconnects. The operation raises an `OperationAbortedError` instead of being retried, and the operator can't be used anymore
 - `close()` - Release the connection of a persistent operator
 - `get_logs()` - Collect the log entries (e.g. warnings) produced during the operations
 
@@ -247,7 +247,7 @@ classDiagram
 
 **Task Claiming and Recovery:**
 
-A processor is only ever started by `_run_dicom_task()` (`adit/core/tasks.py`) after it has claimed the task with one conditional `PENDING → IN_PROGRESS` UPDATE that also records the Procrastinate row in `DicomTask.queued_job`. Processors therefore never touch the task status themselves; they return a `ProcessingResult` (status, message, log) and the runner persists it and re-evaluates the job. Tasks left `IN_PROGRESS` by a killed worker are repaired by the stale task sweep in `adit/core/utils/recovery.py`, described in [Task recovery](architecture.md#task-recovery).
+A processor is only ever started by `_run_dicom_task()` (`adit/core/tasks.py`) after it has claimed the task with one conditional `PENDING → IN_PROGRESS` UPDATE that also records the Procrastinate row in `DicomTask.queued_job`. Processors therefore never touch the task status themselves; they return a `ProcessingResult` (status, message, log) and the runner persists it and re-evaluates the job. They run in a child process of their own, described in [Task process](architecture.md#task-process). Tasks left `IN_PROGRESS` by a killed worker are repaired by the stale task sweep in `adit/core/utils/recovery.py`, described in [Task recovery](architecture.md#task-recovery).
 
 ## Application-Specific Usage Patterns
 
@@ -338,7 +338,7 @@ The WebSocket connection allows bidirectional, persistent communication between 
 
 **Filters:** `MassTransferJob.filters_json` holds a list of filter objects that are parsed into `FilterSpec` dataclasses (`adit/mass_transfer/processors.py`). Each spec is either an `include` or an `exclude` filter with criteria such as modality, institution name, study/series description, series number, patient age range, and minimum number of instances per series. At least one include filter is required; each include filter is turned into C-FIND queries for the partition window (windows that hit `DicomServer.max_search_results` are split recursively), and the resulting series are then dropped if they match any exclude filter.
 
-**Volumes:** Every discovered series becomes a `MassTransferVolume` (`PENDING`) before any data moves, so progress is visible in the UI immediately. Volumes are grouped by patient and study and exported one series at a time to a folder (optionally converted to NIfTI) or to a destination server; each volume ends as `EXPORTED`, `CONVERTED`, `SKIPPED`, or `ERROR`. On a retry the partition's volumes and output folder are deleted and rebuilt.
+**Volumes:** Every discovered series becomes a `MassTransferVolume` (`PENDING`) before any data moves, so progress is visible in the UI immediately. Volumes are grouped by patient and study and exported one series at a time to a folder (optionally converted to NIfTI) or to a destination server; each volume ends as `EXPORTED`, `CONVERTED`, `SKIPPED`, or `ERROR`. On a retry the partition's volumes and output folder are deleted and rebuilt. A partition whose series would raise the volumes of the job above `MASS_TRANSFER_MAX_SERIES_PER_JOB` fails before that, so it keeps what a former run transferred.
 
 **Final-attempt behavior:** A `RetriableDicomError` for a single series normally aborts the task so Procrastinate retries the whole partition. `_is_final_attempt()` compares `DicomTask.attempts` with `DICOM_TASK_MAX_ATTEMPTS`; on the last attempt the failing volume is marked `ERROR` and the loop continues with the remaining series, so the task finishes as `WARNING` instead of failing the entire partition because of one dead series.
 
