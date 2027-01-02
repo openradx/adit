@@ -1,5 +1,4 @@
 {% extends "batch_transfer/batch_transfer_layout.html" %}
-{% load task_control_panel from batch_transfer_extras %}
 {% block title %}
     Batch Transfer Task
 {% endblock title %}
@@ -7,6 +6,6 @@
     <c-page-heading title="Batch Transfer Task" />
 {% endblock heading %}
 {% block content %}
-    {% include "core/_transfer_task_detail.html" %}
-    {% task_control_panel %}
+    <c-transfer-task-details :task="task" job-url="{% url job_url_name task.job.id %}" />
+    <c-task-actions prefix="batch_transfer" :task="task" />
 {% endblock content %}

@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
 from pathlib import Path
@@ -25,6 +27,7 @@ from adit.core.utils.dicom_manipulator import DicomManipulator
 from adit.core.utils.dicom_operator import DicomOperator
 from adit.core.utils.dicom_to_nifti_converter import DicomToNiftiConverter
 from adit.core.utils.dicom_utils import write_dataset
+from adit.core.utils.pseudonymizer import Pseudonymizer, compute_seed
 
 from ..errors import BadGatewayApiError, ServiceUnavailableApiError
 
@@ -49,7 +52,7 @@ async def wado_retrieve(
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Dataset | None] = asyncio.Queue()
 
-    dicom_manipulator = DicomManipulator()
+    dicom_manipulator = DicomManipulator(Pseudonymizer(seed=compute_seed(pseudonym)))
 
     def callback(ds: Dataset) -> None:
         dicom_manipulator.manipulate(ds, pseudonym, trial_protocol_id, trial_protocol_name)
@@ -113,6 +116,9 @@ async def wado_retrieve(
             # When the sentinel was received, the fetch function has already
             # completed and its exception must be propagated, not cancelled.
             if not sentinel_received and not fetch_task.done():
+                # Cancelling the task doesn't stop its thread. The abort blocks for a moment, so
+                # it needs a thread, too, but not one of the pool, which other fetches may fill.
+                threading.Thread(target=operator.abort, daemon=True).start()
                 fetch_task.cancel()
             try:
                 await fetch_task
@@ -171,26 +177,42 @@ async def wado_retrieve_nifti(
     source_server: DicomServer,
     query: dict[str, str],
     level: Literal["STUDY", "SERIES", "IMAGE"],
+    pseudonym: str | None = None,
 ) -> AsyncIterator[tuple[str, BytesIO]]:
     """Retrieve DICOM data and convert to NIfTI format.
 
     Returns the generated files (NIfTI, JSON, bval, bvec) as tuples of
-    (filename, file_content).
+    (filename, file_content). With a pseudonym, the DICOM data is pseudonymized before the
+    conversion and the JSON files contain the pseudonym as PatientID.
 
     For study-level requests, fetches each series individually to prevent
     loading the entire study into memory at once. Non-image series (SR, KO, PR)
     are skipped before fetching.
     """
     operator = DicomOperator(source_server)
+    # dcm2niix needs private elements, and only its output leaves the temporary folder
+    pseudonymizer = Pseudonymizer(seed=compute_seed(pseudonym), keep_private_elements=True)
+
+    def fetch(
+        fetch_query: dict[str, str], fetch_level: Literal["STUDY", "SERIES", "IMAGE"]
+    ) -> list[Dataset]:
+        dicom_images = _fetch_dicom_data(source_server, fetch_query, fetch_level)
+        if pseudonym:
+            for ds in dicom_images:
+                pseudonymizer.pseudonymize(ds, pseudonym)
+        return dicom_images
 
     try:
         if level == "STUDY":
-            series_list = await sync_to_async(operator.find_series, thread_sensitive=False)(
-                QueryDataset.create(
-                    PatientID=query["PatientID"],
-                    StudyInstanceUID=query["StudyInstanceUID"],
-                )
+            series_query_ds = QueryDataset.create(
+                PatientID=query["PatientID"],
+                StudyInstanceUID=query["StudyInstanceUID"],
             )
+            # find_series is a generator that queries the PACS while it is iterated, so it must
+            # be consumed in the thread. Otherwise the query would block the event loop.
+            series_list = await sync_to_async(
+                lambda: list(operator.find_series(series_query_ds)), thread_sensitive=False
+            )()
 
             for series in series_list:
                 modality = getattr(series, "Modality", None)
@@ -207,17 +229,15 @@ async def wado_retrieve_nifti(
                     "SeriesInstanceUID": series.SeriesInstanceUID,
                 }
 
-                dicom_images = await sync_to_async(_fetch_dicom_data, thread_sensitive=False)(
-                    source_server, series_query, "SERIES"
+                dicom_images = await sync_to_async(fetch, thread_sensitive=False)(
+                    series_query, "SERIES"
                 )
 
-                async for filename, file_content in _process_single_fetch(dicom_images):
+                async for filename, file_content in _process_single_fetch(dicom_images, pseudonym):
                     yield filename, file_content
         else:
-            dicom_images = await sync_to_async(_fetch_dicom_data, thread_sensitive=False)(
-                source_server, query, level
-            )
-            async for filename, file_content in _process_single_fetch(dicom_images):
+            dicom_images = await sync_to_async(fetch, thread_sensitive=False)(query, level)
+            async for filename, file_content in _process_single_fetch(dicom_images, pseudonym):
                 yield filename, file_content
 
     except RetriableDicomError as err:
@@ -228,8 +248,18 @@ async def wado_retrieve_nifti(
         raise BadGatewayApiError(str(err)) from err
 
 
+def _add_patient_id(sidecar: bytes, pseudonym: str) -> bytes:
+    """Add the pseudonym to a JSON file of dcm2niix, which never contains a PatientID.
+
+    It is inserted as text, so that everything else stays exactly as dcm2niix wrote it.
+    """
+    start, rest = sidecar.split(b"{", 1)
+    return start + b'{\n\t"PatientID": ' + json.dumps(pseudonym).encode() + b"," + rest
+
+
 async def _process_single_fetch(
     dicom_images: list[Dataset],
+    pseudonym: str | None = None,
 ) -> AsyncIterator[tuple[str, BytesIO]]:
     """Convert a list of DICOM datasets to NIfTI format and yield the resulting files.
 
@@ -240,7 +270,8 @@ async def _process_single_fetch(
     because the series was expected to contain image data (non-image modalities are filtered
     out before this function is called).
     """
-    async with TemporaryDirectory() as temp_dir:
+    # In production the web service removes folders with this prefix on startup
+    async with TemporaryDirectory(prefix="adit_web_") as temp_dir:
         temp_path = Path(temp_dir)
 
         for file_idx, dicom_image in enumerate(dicom_images):
@@ -294,4 +325,6 @@ async def _process_single_fetch(
                     file_path = os.path.join(nifti_output_dir, files[file_type])
                     async with aiofiles.open(file_path, "rb") as f:
                         content = await f.read()
-                        yield files[file_type], BytesIO(content)
+                    if file_type == "json" and pseudonym:
+                        content = _add_patient_id(content, pseudonym)
+                    yield files[file_type], BytesIO(content)

@@ -1,3 +1,4 @@
+import json
 from http import HTTPStatus
 from io import BytesIO
 from typing import cast
@@ -269,6 +270,90 @@ def test_retrieve_series_with_manipulation(channels_live_server: ChannelsLiveSer
             f"Project:{test_protocol_id} Subject:{test_pseudonym} "
             f"Session:{test_pseudonym}_{session_id}"
         )
+
+
+def _assert_manipulated(
+    result: pydicom.Dataset, pseudonym: str, protocol_id: str, protocol_name: str
+):
+    assert result.PatientID == pseudonym
+    assert result.PatientName == pseudonym
+    assert result.ClinicalTrialProtocolID == protocol_id
+    assert result.ClinicalTrialProtocolName == protocol_name
+    session_id = f"{result.StudyDate}-{result.StudyTime}"
+    assert result.PatientComments == (
+        f"Project:{protocol_id} Subject:{pseudonym} Session:{pseudonym}_{session_id}"
+    )
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_iter_study_with_manipulation(channels_live_server: ChannelsLiveServer):
+    setup_dimse_orthancs()
+
+    test_pseudonym = "TestPseudonym"
+    test_protocol_id = "TestProtocolID"
+    test_protocol_name = "TestProtocolName"
+
+    _, group, token = create_user_with_dicom_web_group_and_token()
+    server = DicomServer.objects.get(ae_title="ORTHANC1")
+    grant_access(group, server, source=True)
+    adit_client = AditClient(
+        server_url=channels_live_server.url,
+        auth_token=token,
+        trial_protocol_id=test_protocol_id,
+        trial_protocol_name=test_protocol_name,
+    )
+
+    metadata = load_sample_dicoms_metadata("1001")
+    study_uid: str = metadata.iloc[0]["StudyInstanceUID"]
+    study_metadata = metadata[metadata["StudyInstanceUID"] == study_uid]
+
+    results = list(adit_client.iter_study(server.ae_title, study_uid, test_pseudonym))
+
+    assert len(results) == len(study_metadata)
+    for result in results:
+        assert isinstance(result, pydicom.Dataset)
+        assert result.StudyInstanceUID != study_uid
+        _assert_manipulated(result, test_pseudonym, test_protocol_id, test_protocol_name)
+    assert {result.SeriesInstanceUID for result in results}.isdisjoint(
+        set(study_metadata["SeriesInstanceUID"])
+    )
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_iter_series_with_manipulation(channels_live_server: ChannelsLiveServer):
+    setup_dimse_orthancs()
+
+    test_pseudonym = "TestPseudonym"
+    test_protocol_id = "TestProtocolID"
+    test_protocol_name = "TestProtocolName"
+
+    _, group, token = create_user_with_dicom_web_group_and_token()
+    server = DicomServer.objects.get(ae_title="ORTHANC1")
+    grant_access(group, server, source=True)
+    adit_client = AditClient(
+        server_url=channels_live_server.url,
+        auth_token=token,
+        trial_protocol_id=test_protocol_id,
+        trial_protocol_name=test_protocol_name,
+    )
+
+    metadata = load_sample_dicoms_metadata("1001")
+    study_uid: str = metadata.iloc[0]["StudyInstanceUID"]
+    series_uid: str = metadata.iloc[0]["SeriesInstanceUID"]
+    series_metadata = metadata[metadata["SeriesInstanceUID"] == series_uid]
+
+    results = list(adit_client.iter_series(server.ae_title, study_uid, series_uid, test_pseudonym))
+
+    assert len(results) == len(series_metadata)
+    for result in results:
+        assert isinstance(result, pydicom.Dataset)
+        assert result.StudyInstanceUID != study_uid
+        assert result.SeriesInstanceUID != series_uid
+        _assert_manipulated(result, test_pseudonym, test_protocol_id, test_protocol_name)
 
 
 @pytest.mark.acceptance
@@ -613,6 +698,36 @@ def test_retrieve_nifti_study(channels_live_server: ChannelsLiveServer):
         assert isinstance(content, BytesIO)
         data = content.read()
         assert len(data) > 0, f"File {filename} should not be empty"
+
+
+@pytest.mark.acceptance
+@pytest.mark.order("last")
+@pytest.mark.django_db(transaction=True)
+def test_retrieve_nifti_study_with_pseudonym(channels_live_server: ChannelsLiveServer):
+    setup_dimse_orthancs()
+
+    _, group, token = create_user_with_dicom_web_group_and_token()
+    server = DicomServer.objects.get(ae_title="ORTHANC1")
+    grant_access(group, server, source=True)
+    adit_client = AditClient(server_url=channels_live_server.url, auth_token=token)
+
+    metadata = load_sample_dicoms_metadata("1001")
+    study_uid: str = metadata["StudyInstanceUID"].iloc[0]
+
+    original = adit_client.retrieve_nifti_study(server.ae_title, study_uid)
+    pseudonymized = adit_client.retrieve_nifti_study(server.ae_title, study_uid, "Test Pseudonym")
+
+    assert [name for name, _ in pseudonymized] == [name for name, _ in original]
+    sidecars = [
+        (json.load(content), json.load(pseudonymized_content))
+        for (name, content), (_, pseudonymized_content) in zip(original, pseudonymized)
+        if name.endswith(".json")
+    ]
+    assert sidecars
+    for sidecar, pseudonymized_sidecar in sidecars:
+        assert "PatientID" not in sidecar
+        assert pseudonymized_sidecar["PatientID"] == "Test Pseudonym"
+        assert pseudonymized_sidecar["InstitutionName"] != sidecar["InstitutionName"]
 
 
 @pytest.mark.acceptance

@@ -4,6 +4,9 @@ from adit.core.validators import ValidationError
 from adit.dicom_web.validators import validate_pseudonym
 
 INVALID_PSEUDONYMS = [
+    "",
+    "   ",  # Invalid as it is blank
+    "\t",  # Invalid as it is blank
     "Test\\Pseudonym1",  # Invalid due to backslash
     "Test\nPseudonym2",  # Invalid due to control character
     "Test\rPseudonym3",  # Invalid due to control character

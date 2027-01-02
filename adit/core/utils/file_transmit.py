@@ -1,6 +1,8 @@
 import asyncio
+import inspect
 import json
 import logging
+import os
 import struct
 import tempfile
 from collections.abc import Awaitable, Callable
@@ -8,7 +10,7 @@ from contextlib import suppress
 from os import PathLike
 from typing import Any, BinaryIO
 
-from aiofiles import os
+from aiofiles import os as async_os
 
 BUFFER_SIZE = 64 * 1024  # 64kb
 
@@ -232,7 +234,7 @@ class FileTransmitServer:
         whether any of them sent it. If the file can't be framed (e.g. it doesn't exist), the
         error propagates and nothing is queued.
         """
-        header = file_frame_header(await os.path.getsize(file_path), metadata)
+        header = file_frame_header(await async_os.path.getsize(file_path), metadata)
 
         remaining = 0
         delivered = False
@@ -293,7 +295,7 @@ class FileTransmitServer:
             session.start()
 
             if self._subscribe_handler:
-                if asyncio.iscoroutinefunction(self._subscribe_handler):
+                if inspect.iscoroutinefunction(self._subscribe_handler):
                     await self._subscribe_handler(session)
                 else:
                     self._subscribe_handler(session)
@@ -325,7 +327,7 @@ class FileTransmitServer:
                 await writer.wait_closed()
 
             if self._unsubscribe_handler:
-                if asyncio.iscoroutinefunction(self._unsubscribe_handler):
+                if inspect.iscoroutinefunction(self._unsubscribe_handler):
                     await self._unsubscribe_handler(topic)
                 else:
                     self._unsubscribe_handler(topic)
@@ -407,13 +409,12 @@ class FileTransmitClient:
                         logger.warning("Ignoring unknown control frame %r.", control)
                     continue
 
-                # Created and opened without an await, so that wherever the subscription is
-                # cancelled the file is closed and its name is known, as it may contain
-                # patient data
+                # Created, closed and removed without an await, as the file may contain patient
+                # data. An await can be cancelled, even while cleaning up after a cancellation:
+                # asyncio.run cancels all remaining tasks (again) before it closes the loop.
                 fd, file_name = tempfile.mkstemp()
                 try:
-                    file = open(fd, "wb")
-                    try:
+                    with open(fd, "wb") as file:
                         remaining_bytes = file_size
                         while remaining_bytes > 0:
                             chunk_size = min(remaining_bytes, BUFFER_SIZE)
@@ -421,20 +422,17 @@ class FileTransmitClient:
                             data = await reader.readexactly(chunk_size)
                             await asyncio.to_thread(file.write, data)
                             remaining_bytes -= len(data)
-                    finally:
-                        # Goes on in its thread if cancelled meanwhile
-                        await asyncio.to_thread(file.close)
                 except BaseException:
                     # A failing removal must not replace the original error
                     with suppress(OSError):
-                        await os.remove(file_name)
+                        os.remove(file_name)
                     raise
 
                 # The file handler can report that no further files are needed by
                 # returning True which stops reading further data from the server.
                 finished = (
                     await file_received_handler(file_name, metadata)
-                    if asyncio.iscoroutinefunction(file_received_handler)
+                    if inspect.iscoroutinefunction(file_received_handler)
                     else file_received_handler(file_name, metadata)
                 )
                 if finished:

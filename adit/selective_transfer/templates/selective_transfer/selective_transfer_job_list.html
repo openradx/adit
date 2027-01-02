@@ -15,5 +15,5 @@
     </c-page-heading>
 {% endblock heading %}
 {% block content %}
-    {% include "core/_dicom_job_table.html" %}
+    <c-job-table :table="table" :filter="filter" />
 {% endblock content %}

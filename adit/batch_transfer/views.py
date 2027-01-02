@@ -2,6 +2,7 @@ from typing import Any, cast
 
 from adit_radis_shared.common.views import BaseUpdatePreferencesView
 from django.conf import settings
+from django.contrib import messages
 from django.urls import reverse_lazy
 
 from adit.core.views import (
@@ -85,7 +86,12 @@ class BatchTransferJobCreateView(BatchTransferLockedMixin, DicomJobCreateView):
         return initial
 
     def form_valid(self, form):
-        return super().form_valid(form, settings.START_BATCH_TRANSFER_UNVERIFIED)
+        response = super().form_valid(form, settings.START_BATCH_TRANSFER_UNVERIFIED)
+
+        if form.batch_file_warning:
+            messages.warning(self.request, form.batch_file_warning)
+
+        return response
 
 
 class BatchTransferJobDetailView(BatchTransferLockedMixin, DicomJobDetailView):
