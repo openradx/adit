@@ -1,15 +1,48 @@
-"""Focused unit tests for pure (non-DB) helpers in ``stowrs_utils``.
-
-Only ``remove_unknow_vr_attributes`` is exercised here: it operates purely on an
-in-memory pydicom ``Dataset`` and needs neither the database nor a DICOM server.
-The other public helper (``stow_store``) drives a ``DicomOperator`` against a
-real ``DicomServer`` and is therefore out of scope for non-DB unit tests.
-"""
+"""Unit tests for the helpers in ``stowrs_utils``, without a database or DICOM server."""
 
 import pytest
 from pydicom import Dataset, Sequence
+from pydicom.uid import CTImageStorage
+from pytest_mock import MockerFixture
 
-from adit.dicom_web.utils.stowrs_utils import remove_unknow_vr_attributes
+from adit.core.errors import DicomError, FormatNotAcceptedError, SopClassNotAcceptedError
+from adit.core.models import DicomServer
+from adit.core.utils.dicom_operator import DicomOperator
+from adit.dicom_web.errors import BadGatewayApiError
+from adit.dicom_web.utils.stowrs_utils import remove_unknow_vr_attributes, stow_store
+
+
+def _create_instance() -> Dataset:
+    ds = Dataset()
+    ds.SOPClassUID = CTImageStorage
+    ds.SOPInstanceUID = "1.2.3"
+    return ds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, failure_reason",
+    [(FormatNotAcceptedError("RLE"), 0xC122), (SopClassNotAcceptedError("CT"), 0x0122)],
+)
+async def test_format_that_is_not_accepted_only_fails_this_instance(
+    mocker: MockerFixture, error: FormatNotAcceptedError, failure_reason: int
+):
+    mocker.patch.object(DicomOperator, "upload_images", side_effect=error)
+
+    result, failed = await stow_store(DicomServer(ae_title="ARCHIVE"), _create_instance())
+
+    assert failed
+    assert result.SOPInstanceUID == "1.2.3"
+    assert result.FailureReason == failure_reason
+    assert result.to_json_dict()["00081197"]["Value"] == [failure_reason]
+
+
+@pytest.mark.asyncio
+async def test_other_dicom_errors_fail_the_whole_request(mocker: MockerFixture):
+    mocker.patch.object(DicomOperator, "upload_images", side_effect=DicomError("Not supported"))
+
+    with pytest.raises(BadGatewayApiError):
+        await stow_store(DicomServer(ae_title="ARCHIVE"), _create_instance())
 
 
 @pytest.mark.asyncio

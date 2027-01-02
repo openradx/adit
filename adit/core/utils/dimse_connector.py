@@ -2,6 +2,7 @@ import inspect
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from functools import wraps
@@ -12,6 +13,12 @@ from typing import Literal
 from django.conf import settings
 from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
+from pydicom.uid import (
+    UID,
+    DeflatedExplicitVRLittleEndian,
+    ExplicitVRLittleEndian,
+    ImplicitVRLittleEndian,
+)
 from pynetdicom import debug_logger
 from pynetdicom._globals import (
     STATUS_FAILURE,
@@ -24,6 +31,7 @@ from pynetdicom.association import Association
 from pynetdicom.events import EVT_C_STORE, Event
 from pynetdicom.presentation import (
     BasicWorklistManagementPresentationContexts,
+    PresentationContext,
     QueryRetrievePresentationContexts,
     UnifiedProcedurePresentationContexts,
     build_role,
@@ -41,14 +49,20 @@ from pynetdicom.status import code_to_category
 from ..errors import (
     AssociationLostError,
     DicomError,
+    FormatNotAcceptedError,
     OperationAbortedError,
     RetriableDicomError,
+    SopClassNotAcceptedError,
 )
 from ..models import DicomServer
 from ..types import DicomLogEntry
 from ..utils.dicom_dataset import QueryDataset, ResultDataset
 from ..utils.dicom_utils import has_wildcards, read_dataset
-from ..utils.presentation_contexts import StoragePresentationContexts
+from ..utils.presentation_contexts import (
+    MAX_PRESENTATION_CONTEXTS,
+    StoragePresentationContexts,
+    UncompressedStoragePresentationContexts,
+)
 from ..utils.retry_config import (
     retry_dimse_connect,
     retry_dimse_find,
@@ -61,6 +75,16 @@ logger = logging.getLogger(__name__)
 DimseService = Literal["C-FIND", "C-GET", "C-MOVE", "C-STORE"]
 
 Modifier = Callable[[Dataset], None]
+
+# pynetdicom converts between these when it sends a dataset
+CONVERTIBLE_TRANSFER_SYNTAXES = (
+    ImplicitVRLittleEndian,
+    ExplicitVRLittleEndian,
+    DeflatedExplicitVRLittleEndian,
+)
+
+# Why a server rejected a presentation context (PS3.8, table 9-18)
+ABSTRACT_SYNTAX_NOT_SUPPORTED = 0x03
 
 
 def connect_to_server(service: DimseService):
@@ -164,6 +188,11 @@ class DimseConnector:
         self.logs: list[DicomLogEntry] = []
         self._current_service: DimseService | None = None
         self.aborted = threading.Event()
+        # The SOP class and transfer syntax of the compressed images to send. There are seldom
+        # more than a few, so that forgetting the oldest hardly ever costs another association.
+        self._compressed_formats: deque[tuple[UID, UID]] = deque(
+            maxlen=MAX_PRESENTATION_CONTEXTS - len(UncompressedStoragePresentationContexts)
+        )
 
         if settings.ENABLE_DICOM_DEBUG_LOGGER:
             debug_logger()  # Debug mode of pynetdicom
@@ -229,7 +258,9 @@ class DimseConnector:
         elif service == "C-MOVE":
             ae.requested_contexts = QueryRetrievePresentationContexts
         elif service == "C-STORE":
-            ae.requested_contexts = StoragePresentationContexts
+            ae.requested_contexts = UncompressedStoragePresentationContexts
+            for sop_class_uid, transfer_syntax_uid in self._compressed_formats:
+                ae.add_requested_context(sop_class_uid, transfer_syntax_uid)
         else:
             raise DicomError(f"Invalid DIMSE service: {service}")
 
@@ -241,7 +272,11 @@ class DimseConnector:
         )
 
         if not self.assoc.is_established:
-            raise RetriableDicomError(f"Could not connect to {self.server}.")
+            # pynetdicom aborts an association without any accepted context. When sending images,
+            # the server may still accept the format of an image that wasn't offered yet.
+            is_rejected = self.assoc.rejected_contexts and not self.assoc.accepted_contexts
+            if service != "C-STORE" or not is_rejected:
+                raise RetriableDicomError(f"Could not connect to {self.server}.")
 
         if service == "C-GET":
             rejected = []
@@ -519,10 +554,84 @@ class DimseConnector:
         guard_fired.set()
         assoc.dimse.msg_queue.put((None, None))
 
-    @retry_dimse_store
-    @connect_to_server("C-STORE")
     def send_c_store(
         self, resource: PathLike | list[Dataset], modifier: Modifier | None = None, msg_id: int = 1
+    ) -> None:
+        if isinstance(resource, list):
+            # Saves opening another association for them later
+            for ds in resource:
+                if image_format := self._get_format(ds):
+                    self._remember_compressed_format(image_format)
+
+        self._send_c_store(resource, modifier, msg_id)
+
+    def _get_format(self, ds: Dataset) -> tuple[UID, UID] | None:
+        """Get the SOP class and transfer syntax, or None if one is missing or invalid.
+
+        Without a valid format only sending this image fails. If it was offered, no association
+        could be opened anymore.
+        """
+        sop_class_uid = ds.get("SOPClassUID")
+        transfer_syntax_uid = getattr(ds, "file_meta", Dataset()).get("TransferSyntaxUID")
+        for uid in (sop_class_uid, transfer_syntax_uid):
+            # An empty UID in a file is read as str, not as UID
+            if not isinstance(uid, UID) or not uid.is_valid:
+                return None
+        return sop_class_uid, transfer_syntax_uid
+
+    def _remember_compressed_format(self, image_format: tuple[UID, UID]) -> None:
+        """Offer the format of a compressed image in the next association."""
+        _, transfer_syntax_uid = image_format
+        if (
+            transfer_syntax_uid not in CONVERTIBLE_TRANSFER_SYNTAXES
+            and image_format not in self._compressed_formats
+        ):
+            self._compressed_formats.append(image_format)
+
+    def _ensure_format_is_accepted(self, ds: Dataset) -> None:
+        """Open another association if the current one doesn't offer the format of the image."""
+        image_format = self._get_format(ds)
+        if image_format is None:
+            return
+
+        self._remember_compressed_format(image_format)
+        sop_class_uid, transfer_syntax_uid = image_format
+        is_convertible = transfer_syntax_uid in CONVERTIBLE_TRANSFER_SYNTAXES
+        usable = CONVERTIBLE_TRANSFER_SYNTAXES if is_convertible else (transfer_syntax_uid,)
+
+        def is_in(contexts: list[PresentationContext]) -> bool:
+            return any(
+                cx.abstract_syntax == sop_class_uid
+                and any(uid in usable for uid in cx.transfer_syntax)
+                for cx in contexts
+            )
+
+        assert self.assoc
+        if not is_in(self.assoc.requestor.requested_contexts):
+            if is_convertible:
+                return  # We don't offer this SOP class, so the server didn't reject it
+
+            self.close_connection()
+            self.open_connection("C-STORE")
+            # It may have been aborted while the connection was opened
+            self.raise_if_aborted()
+
+        if is_in(self.assoc.accepted_contexts):
+            return
+
+        contexts = self.assoc.accepted_contexts + self.assoc.rejected_contexts
+        results = {cx.result for cx in contexts if cx.abstract_syntax == sop_class_uid}
+        if results == {ABSTRACT_SYNTAX_NOT_SUPPORTED}:
+            raise SopClassNotAcceptedError(f"{self.server} does not accept {sop_class_uid.name}.")
+        raise FormatNotAcceptedError(
+            f"{self.server} does not accept {sop_class_uid.name} "
+            f"with the transfer syntax {transfer_syntax_uid.name}."
+        )
+
+    @retry_dimse_store
+    @connect_to_server("C-STORE")
+    def _send_c_store(
+        self, resource: PathLike | list[Dataset], modifier: Modifier | None, msg_id: int
     ) -> None:
         warnings: list[str] = []
         failures: list[str] = []
@@ -532,7 +641,13 @@ class DimseConnector:
             if modifier:
                 modifier(ds)
 
-            assert self.assoc and self.assoc.is_alive()
+            self._ensure_format_is_accepted(ds)
+            assert self.assoc
+            if not self.assoc.accepted_contexts:
+                raise FormatNotAcceptedError(
+                    f"{self.server} does not accept any of the offered image formats."
+                )
+            assert self.assoc.is_alive()
             status = self.assoc.send_c_store(ds, msg_id)
 
             if not status:
