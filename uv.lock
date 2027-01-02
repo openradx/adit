@@ -118,7 +118,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=44.0.1" },
     { name = "daphne", specifier = ">=4.1.2" },
     { name = "dcm2niix", specifier = ">=1.0.20250506" },
-    { name = "dicognito", specifier = ">=0.17.0" },
+    { name = "dicognito", specifier = ">=0.17.0,<1" },
     { name = "dicomweb-client", specifier = ">=0.61.0" },
     { name = "django", specifier = ">=6.1" },
     { name = "django-codemirror", specifier = ">=1.0.1" },
@@ -210,7 +210,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dicognito", specifier = ">=0.17.0" },
+    { name = "dicognito", specifier = ">=0.17.0,<1" },
     { name = "dicomweb-client", specifier = ">=0.61.2" },
     { name = "pydicom", specifier = ">=3.0.0" },
     { name = "requests", specifier = ">=2.32.3" },
