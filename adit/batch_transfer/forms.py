@@ -1,12 +1,9 @@
 from typing import cast
 
 from adit_radis_shared.accounts.models import User
-from crispy_forms.helper import FormHelper
-from crispy_forms.layout import Layout, Submit
 from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
 
 from adit.core.errors import BatchFileContentError, BatchFileFormatError, BatchFileSizeError
@@ -66,6 +63,7 @@ class BatchTransferJobForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         self.batch_file_errors = None
+        self.batch_file_warning: str | None = None
         self.tasks = []
         self.save_tasks = None
 
@@ -74,12 +72,7 @@ class BatchTransferJobForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
 
         self.fields["source"] = DicomNodeChoiceField("source", self.user)
-        self.fields["source"].widget.attrs["@change"] = "onSourceChange($event)"
-
         self.fields["destination"] = DicomNodeChoiceField("destination", self.user)
-        self.fields["destination"].widget.attrs["@change"] = "onDestinationChange($event)"
-
-        self.fields["urgent"].widget.attrs["@change"] = "onUrgentChange($event)"
 
         if not self.user.has_perm("batch_transfer.can_process_urgently"):
             del self.fields["urgent"]
@@ -93,21 +86,6 @@ class BatchTransferJobForm(forms.ModelForm):
             self.fields[
                 "batch_file"
             ].help_text = f"Maximum {self.max_batch_size} tasks per transfer job!"
-
-        self.fields["trial_protocol_id"].widget.attrs["placeholder"] = "Optional"
-        self.fields["trial_protocol_name"].widget.attrs["placeholder"] = "Optional"
-
-        self.fields["send_finished_mail"].widget.attrs["@change"] = (
-            "onSendFinishedMailChange($event)"
-        )
-
-        self.fields["convert_to_nifti"].widget.attrs["@change"] = "onConvertToNiftiChange($event)"
-
-        self.helper = FormHelper(self)
-        self.helper.layout = Layout("source", "destination")  # Make sure those fields are on top
-        self.helper.render_unmentioned_fields = True  # and the rest of the fields below
-        self.helper.attrs["x-data"] = "batchTransferJobForm()"
-        self.helper.add_input(Submit("save", "Create Job"))
 
     def clean_source(self):
         source = cast(DicomNode, self.cleaned_data["source"])
@@ -138,14 +116,9 @@ class BatchTransferJobForm(forms.ModelForm):
             ) from err
         except BatchFileContentError as err:
             self.batch_file_errors = err
-            raise ValidationError(
-                mark_safe(
-                    "Invalid batch file. "
-                    '<a href="#" data-bs-toggle="modal" data-bs-target="#batch_file_errors_modal">'
-                    "[View details]"
-                    "</a>"
-                )
-            ) from err
+            raise ValidationError("Invalid batch file.") from err
+
+        self.batch_file_warning = parser.get_number_warning()
 
         return batch_file
 

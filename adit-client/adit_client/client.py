@@ -1,10 +1,19 @@
 import importlib.metadata
 import os
+import time
 from collections.abc import Iterator
 from io import BytesIO
 
+import requests
 from dicomweb_client import DICOMwebClient, session_utils
 from pydicom import Dataset
+from urllib3.exceptions import ReadTimeoutError
+
+# (connect, read) timeout in seconds of an upload. The server only responds after it has
+# forwarded all images to the PACS, which can take long.
+STORE_TIMEOUT = (20, 600)
+STORE_MAX_ATTEMPTS = 5
+STORE_RETRIABLE_STATUS_CODES = (408, 429, 503, 504)
 
 
 class AditClient:
@@ -21,7 +30,8 @@ class AditClient:
 
         timeout is passed to requests: seconds, or a (connect, read) tuple in which None
         waits forever. ADIT only answers once the first image arrived from the PACS (the
-        metadata methods once all arrived), so the read timeout is off by default.
+        metadata methods once all arrived, the NIfTI methods once the first series is
+        converted), so the read timeout is off by default. Uploads use STORE_TIMEOUT instead.
         """
         self.server_url = server_url
         self.auth_token = auth_token
@@ -155,26 +165,53 @@ class AditClient:
 
     def store_images(self, ae_title: str, images: list[Dataset]) -> Dataset:
         """Store images."""
-        return self._create_dicom_web_client(ae_title).store_instances(images)
+        images = list(images)  # An iterator would be exhausted when we retry
+        dicomweb_client = self._create_dicom_web_client(ae_title, timeout=STORE_TIMEOUT)
 
-    def retrieve_nifti_study(self, ae_title: str, study_uid: str) -> list[tuple[str, BytesIO]]:
+        # DICOMwebClient sends larger uploads with a generator that is already exhausted when
+        # it retries the request, so that it would send an empty body. We must therefore retry
+        # on our own. A read timeout is not retried as the server may still be busy storing.
+        dicomweb_client.set_http_retry_params(retry=False)
+        for attempt in range(1, STORE_MAX_ATTEMPTS):
+            try:
+                return dicomweb_client.store_instances(images)
+            except requests.HTTPError as err:
+                assert err.response is not None
+                if err.response.status_code not in STORE_RETRIABLE_STATUS_CODES:
+                    raise
+            except requests.exceptions.SSLError:
+                raise  # An invalid certificate is a permanent error, but also a ConnectionError
+            except requests.ConnectionError as err:
+                # Requests raises a read timeout in the middle of the response as ConnectionError
+                if err.args and isinstance(err.args[0], ReadTimeoutError):
+                    raise
+            time.sleep(2**attempt)
+        return dicomweb_client.store_instances(images)
+
+    def retrieve_nifti_study(
+        self, ae_title: str, study_uid: str, pseudonym: str | None = None
+    ) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a study."""
         url = f"{self.server_url}/api/dicom-web/{ae_title}/wadors/studies/{study_uid}/nifti"
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
         response.raise_for_status()
         return list(self._iter_multipart_response(response, stream=False))
 
-    def iter_nifti_study(self, ae_title: str, study_uid: str) -> Iterator[tuple[str, BytesIO]]:
+    def iter_nifti_study(
+        self, ae_title: str, study_uid: str, pseudonym: str | None = None
+    ) -> Iterator[tuple[str, BytesIO]]:
         """Iterate over NIfTI files for a study."""
         url = f"{self.server_url}/api/dicom-web/{ae_title}/wadors/studies/{study_uid}/nifti"
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -182,7 +219,11 @@ class AditClient:
         yield from self._iter_multipart_response(response, stream=True)
 
     def retrieve_nifti_series(
-        self, ae_title: str, study_uid: str, series_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        pseudonym: str | None = None,
     ) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a series."""
         url = (
@@ -192,6 +233,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -199,7 +241,11 @@ class AditClient:
         return list(self._iter_multipart_response(response, stream=False))
 
     def iter_nifti_series(
-        self, ae_title: str, study_uid: str, series_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        pseudonym: str | None = None,
     ) -> Iterator[tuple[str, BytesIO]]:
         """Iterate over NIfTI files for a series."""
         url = (
@@ -209,6 +255,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -216,7 +263,12 @@ class AditClient:
         yield from self._iter_multipart_response(response, stream=True)
 
     def retrieve_nifti_image(
-        self, ae_title: str, study_uid: str, series_uid: str, image_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        image_uid: str,
+        pseudonym: str | None = None,
     ) -> list[tuple[str, BytesIO]]:
         """Retrieve NIfTI files for a single image."""
         url = (
@@ -226,6 +278,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -233,7 +286,12 @@ class AditClient:
         return list(self._iter_multipart_response(response, stream=False))
 
     def iter_nifti_image(
-        self, ae_title: str, study_uid: str, series_uid: str, image_uid: str
+        self,
+        ae_title: str,
+        study_uid: str,
+        series_uid: str,
+        image_uid: str,
+        pseudonym: str | None = None,
     ) -> Iterator[tuple[str, BytesIO]]:
         """Iterate over NIfTI files for a single image."""
         url = (
@@ -243,6 +301,7 @@ class AditClient:
         dicomweb_client = self._create_dicom_web_client(ae_title)
         response = dicomweb_client._http_get(
             url,
+            params=self._retrieve_params(pseudonym),
             headers={"Accept": "multipart/related; type=application/octet-stream"},
             stream=True,
         )
@@ -313,6 +372,10 @@ class AditClient:
 
     def _retrieve_params(self, pseudonym: str | None) -> dict[str, str]:
         """Query parameters that make the server pseudonymize and set the trial protocol."""
+        # An empty pseudonym would silently return the original, identifiable data
+        if pseudonym is not None and not pseudonym.strip():
+            raise ValueError("The pseudonym must not be empty, pass None to not pseudonymize.")
+
         params = {}
         if pseudonym:
             params["pseudonym"] = pseudonym
@@ -322,7 +385,9 @@ class AditClient:
             params["trial_protocol_name"] = self.trial_protocol_name
         return params
 
-    def _create_dicom_web_client(self, ae_title: str) -> DICOMwebClient:
+    def _create_dicom_web_client(
+        self, ae_title: str, timeout: tuple[float, float] | None = None
+    ) -> DICOMwebClient:
         session = session_utils.create_session()
 
         if isinstance(self.verify, bool):
@@ -340,5 +405,5 @@ class AditClient:
                 "Authorization": f"Token {self.auth_token}",
                 "User-Agent": f"python-adit_client/{self.__version__}",
             },
-            timeout=self.timeout,
+            timeout=timeout or self.timeout,
         )

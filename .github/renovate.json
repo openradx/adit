@@ -15,9 +15,10 @@
       "allowedVersions": "<=17"
     },
     {
-      "matchManagers": ["dockerfile", "pyenv"],
-      "matchPackageNames": ["python"],
-      "allowedVersions": "<=3.13"
+      "description": "Python version upgrades are done deliberately (e.g. psycopg-binary wheels lag new releases); this covers the Dockerfile, .python-version and the devcontainer image",
+      "matchPackageNames": ["python", "mcr.microsoft.com/devcontainers/python"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
     },
     {
       "matchManagers": ["pep621"],
@@ -28,6 +29,18 @@
       "matchManagers": ["pep621"],
       "matchPackageNames": ["autobahn"],
       "allowedVersions": "<25.11.1"
+    },
+    {
+      "description": "adit-radis-shared is bumped by hand, together with the app changes that go with it. Matched by depName because the packageName differs between tag and commit pins",
+      "matchManagers": ["pep621"],
+      "matchDepNames": ["adit-radis-shared"],
+      "enabled": false
+    },
+    {
+      "description": "Our own image is built after the release, so a pinned digest would always point to the previous version",
+      "matchManagers": ["docker-compose"],
+      "matchPackageNames": ["ghcr.io/openradx/adit"],
+      "enabled": false
     }
   ]
 }

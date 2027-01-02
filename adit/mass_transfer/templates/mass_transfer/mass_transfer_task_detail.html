@@ -1,8 +1,6 @@
 {% extends "mass_transfer/mass_transfer_layout.html" %}
 {% load dicom_task_status_css_class from core_extras %}
-{% load task_control_panel from mass_transfer_extras %}
 {% load render_table from django_tables2 %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     Mass Transfer Task
@@ -20,37 +18,27 @@
 {% endblock heading %}
 {% block content %}
     <dl class="row">
-        <dt class="col-sm-3">Task ID</dt>
-        <dd class="col-sm-9">
+        <c-detail-row label="Task ID">
             {{ task.id }}
-        </dd>
-        <dt class="col-sm-3">Partition</dt>
-        <dd class="col-sm-9">
+        </c-detail-row>
+        <c-detail-row label="Partition">
             {{ task.partition_key }}
-        </dd>
-        <dt class="col-sm-3">Window</dt>
-        <dd class="col-sm-9">
+        </c-detail-row>
+        <c-detail-row label="Window">
             {{ task.partition_start }} – {{ task.partition_end }}
-        </dd>
-        <dt class="col-sm-3">Status</dt>
-        <dd class="col-sm-9">
+        </c-detail-row>
+        <c-detail-row label="Status">
             <span class="{{ task.status|dicom_task_status_css_class }}"
                   data-status="{{ task.status }}">{{ task.get_status_display }}</span>
-        </dd>
-        <dt class="col-sm-3">Message</dt>
-        <dd class="col-sm-9">
+        </c-detail-row>
+        <c-detail-row label="Message">
             {{ task.message|default:"—" }}
-        </dd>
-        <dt class="col-sm-3">Log</dt>
-        <dd class="col-sm-9">
+        </c-detail-row>
+        <c-detail-row label="Log">
             <pre class="mb-0">{{ task.log|default:"" }}</pre>
-        </dd>
+        </c-detail-row>
     </dl>
-    <c-table-heading title="Volumes">
-        <c-slot name="right">
-            {% crispy filter.form %}
-        </c-slot>
-    </c-table-heading>
+    <c-table-heading title="Volumes" :filter-field="filter.form.status" />
     {% render_table table %}
-    {% task_control_panel %}
+    <c-task-actions prefix="mass_transfer" :task="task" />
 {% endblock content %}

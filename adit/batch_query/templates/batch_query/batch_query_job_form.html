@@ -1,5 +1,4 @@
 {% extends "batch_query/batch_query_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     New Batch Query Job
@@ -7,13 +6,7 @@
 {% block heading %}
     <c-page-heading title="New Batch Query Job">
         <c-slot name="left">
-            <button type="button"
-                    class="btn btn-info"
-                    hx-get="{% url 'batch_query_help' %}"
-                    hx-target="#htmx-dialog">
-                Help
-                {% bootstrap_icon "question-circle" %}
-            </button>
+            <c-help-button url="{% url 'batch_query_help' %}" />
         </c-slot>
         <c-slot name="right">
             <a href="{% url 'batch_query_job_list' %}" class="btn btn-secondary">
@@ -24,8 +17,33 @@
     </c-page-heading>
 {% endblock heading %}
 {% block content %}
-    {% crispy form %}
+    <form method="post"
+          enctype="multipart/form-data"
+          x-data="batchQueryJobForm()">
+        {% csrf_token %}
+        <c-form-errors :form="form" />
+        <c-form-field :field="form.source" @change="onSourceChange($event)" />
+        {% if form.urgent %}
+            <c-form-field :field="form.urgent" @change="onUrgentChange($event)" />
+        {% endif %}
+        <c-form-field :field="form.project_name" />
+        <c-form-field :field="form.project_description" />
+        <c-form-field :field="form.batch_file">
+            <c-slot name="details">
+                {% if form.batch_file_errors %}
+                    <a href="#"
+                       data-bs-toggle="modal"
+                       data-bs-target="#batch_file_errors_modal">[View details]</a>
+                {% endif %}
+            </c-slot>
+        </c-form-field>
+        <c-form-field :field="form.send_finished_mail"
+                      @change="onSendFinishedMailChange($event)" />
+        <button type="submit" class="btn btn-primary">Create Job</button>
+    </form>
 {% endblock content %}
 {% block bottom %}
-    {% include "batch_query/_batch_file_errors_modal.html" with modal_id="batch_file_errors_modal" %}
+    <c-message-modal id="batch_file_errors_modal" title="Batch file errors">
+        <pre>{{ form.batch_file_errors }}</pre>
+    </c-message-modal>
 {% endblock bottom %}

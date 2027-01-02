@@ -4,13 +4,16 @@ import secrets
 import shutil
 import tempfile
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
 
+import pglock
 import pydicom
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from pydicom import Dataset
 from pydicom.errors import InvalidDicomError
@@ -355,23 +358,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                     "log": "Mass transfer requires at least one filter.",
                 }
 
-            # Clean up on retry
-            if output_base:
-                partition_path = output_base / self.mass_task.partition_key
-                if partition_path.exists():
-                    shutil.rmtree(partition_path)
-
-            MassTransferVolume.objects.filter(
-                job=job,
-                partition_key=self.mass_task.partition_key,
-            ).delete()
-
-            pseudonymizer: Pseudonymizer | None = None
-            if job.pseudonymize and job.pseudonym_salt:
-                pseudonymizer = Pseudonymizer(seed=job.pseudonym_salt)
-            elif job.pseudonymize:
-                pseudonymizer = Pseudonymizer()
-
             operator = DicomOperator(source_node.dicomserver, persistent=True)
 
             # Discovery: query the source server for all matching series
@@ -379,7 +365,8 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
             operator.close()
 
             # Create PENDING volumes so they appear in the UI immediately
-            volumes = self._create_pending_volumes(discovered, job, pseudonymizer)
+            partition_path = output_base / self.mass_task.partition_key if output_base else None
+            volumes = self._create_pending_volumes(discovered, job, partition_path)
             grouped_volumes = self._group_volumes(volumes)
 
             # Transfer: fetch series grouped by study
@@ -387,7 +374,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 operator,
                 grouped_volumes,
                 job,
-                pseudonymizer,
                 output_base,
                 dest_operator,
             )
@@ -399,9 +385,11 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         self,
         discovered: list[DiscoveredSeries],
         job: MassTransferJob,
-        pseudonymizer: Pseudonymizer | None,
+        partition_path: Path | None = None,
     ) -> list[MassTransferVolume]:
         """Bulk-create PENDING volumes for all discovered series.
+
+        Replaces the volumes of a former run and deletes its files in partition_path.
 
         Handles all three pseudonym modes:
         - Deterministic (linked): same patient always gets same pseudonym.
@@ -416,13 +404,13 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
             pid = series.patient_id
             study_uid = series.study_instance_uid
 
-            if pseudonymizer and job.pseudonym_salt:
+            if job.pseudonymize and job.pseudonym_salt:
                 if pid not in deterministic_ids:
                     deterministic_ids[pid] = compute_pseudonym(
                         job.pseudonym_salt, pid, length=_DETERMINISTIC_PSEUDONYM_LENGTH
                     )
                 pseudonym = deterministic_ids[pid]
-            elif pseudonymizer:
+            elif job.pseudonymize:
                 if study_uid not in random_pseudonyms:
                     random_seed = secrets.token_hex(16)
                     random_pseudonyms[study_uid] = compute_pseudonym(
@@ -453,7 +441,39 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                 )
             )
 
-        return MassTransferVolume.objects.bulk_create(volumes)
+        return self._replace_volumes(job, self.mass_task.partition_key, volumes, partition_path)
+
+    @staticmethod
+    def _replace_volumes(
+        job: MassTransferJob,
+        partition_key: str,
+        volumes: list[MassTransferVolume],
+        partition_path: Path | None,
+    ) -> list[MassTransferVolume]:
+        # Partitions of a job are processed in parallel. The lock makes sure that they can't exceed
+        # the limit together, so it is released after the commit. It is not a lock on the row of
+        # the job: deleting many files takes long, and meanwhile the job must stay changeable.
+        with pglock.advisory(f"mass_transfer_job_{job.pk}_volumes"), transaction.atomic():
+            limit = settings.MASS_TRANSFER_MAX_SERIES_PER_JOB
+            job_volumes = MassTransferVolume.objects.filter(job=job)
+            other_count = job_volumes.exclude(partition_key=partition_key).count()
+            if volumes and other_count + len(volumes) > limit:
+                raise DicomError(
+                    f"A mass transfer job can transfer at most {limit:,} series. This partition "
+                    f"has {len(volumes):,} series, the other partitions already have "
+                    f"{other_count:,}. Split the date range into several jobs or use stricter "
+                    "filters."
+                )
+
+            job_volumes.filter(partition_key=partition_key).delete()
+            new_volumes = MassTransferVolume.objects.bulk_create(volumes)
+
+            # The files go last, but inside the transaction: a partition above the limit keeps
+            # them, and if they can't be deleted, the volumes that describe them are kept, too.
+            if partition_path and partition_path.exists():
+                shutil.rmtree(partition_path)
+
+            return new_volumes
 
     @staticmethod
     def _group_volumes(
@@ -472,7 +492,6 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         operator: DicomOperator,
         grouped_volumes: dict[str, dict[str, list[MassTransferVolume]]],
         job: MassTransferJob,
-        pseudonymizer: Pseudonymizer | None,
         output_base: Path | None,
         dest_operator: DicomOperator | None = None,
     ) -> dict:
@@ -486,10 +505,24 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
         total_volumes = 0
         study_count = 0
         failed_reasons: dict[str, int] = {}
+        # With one seed for all studies, equal replaced values, such as the shifted birth date,
+        # would show which studies belong to the same patient. The seeds are kept by study, as its
+        # series may have different patient IDs.
+        random_seeds: defaultdict[str, str] = defaultdict(secrets.token_hex)
+        # dcm2niix needs private elements, and only its output leaves the temporary folder. See
+        # _transfer_single_series(), which only converts if there is no destination server.
+        keep_private_elements = job.convert_to_nifti and dest_operator is None
 
         for patient_id, studies in grouped_volumes.items():
             for study_uid, volumes_list in studies.items():
                 study_count += 1
+
+                pseudonymizer: Pseudonymizer | None = None
+                if job.pseudonymize:
+                    seed = job.pseudonym_salt or random_seeds[study_uid]
+                    pseudonymizer = Pseudonymizer(
+                        seed=seed, keep_private_elements=keep_private_elements
+                    )
 
                 if study_count > 1:
                     # Pacing delay between consecutive studies. Each study opens a
@@ -575,10 +608,14 @@ class MassTransferTaskProcessor(DicomTaskProcessor):
                     volume.study_description,
                     volume.study_datetime,
                 )
+                series_uid = volume.series_instance_uid
+                if pseudonymizer:
+                    # With the original UID, the series could be identified in the PACS
+                    series_uid = pseudonymizer.pseudonymize_series_uid(series_uid)
                 series_folder = _series_folder_name(
                     volume.series_description,
                     volume.series_number,
-                    volume.series_instance_uid,
+                    series_uid,
                 )
                 output_path = (
                     output_base

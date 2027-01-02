@@ -1,7 +1,11 @@
 import asyncio
+import gzip
+import json
 import logging
+import tempfile
+import threading
 from io import BytesIO
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,6 +18,7 @@ from adit.core.errors import (
     RetriableDicomError,
 )
 from adit.core.models import DicomServer
+from adit.core.utils.testing_helpers import load_sample_dicoms
 from adit.dicom_web.errors import BadGatewayApiError, ServiceUnavailableApiError
 from adit.dicom_web.utils import wadors_utils
 
@@ -97,7 +102,7 @@ class TestWadoRetrieveNifti:
             fetched_series_uids.append(query["SeriesInstanceUID"])
             return [Dataset()]
 
-        async def fake_process_single_fetch(dicom_images):
+        async def fake_process_single_fetch(dicom_images, pseudonym):
             yield ("test.nii.gz", BytesIO(b"nifti"))
 
         monkeypatch.setattr(wadors_utils, "DicomOperator", FakeOperator)
@@ -140,6 +145,60 @@ class TestWadoRetrieveNifti:
         assert results == []
 
     @pytest.mark.asyncio
+    async def test_study_keeps_event_loop_free_while_finding_series(self, monkeypatch):
+        loop = asyncio.get_running_loop()
+        loop_ran = threading.Event()
+        loop_ran_during_query: list[bool] = []
+        queries: list[tuple[str, str]] = []
+
+        class FakeOperator:
+            def __init__(self, server):
+                pass
+
+            def find_series(self, query_ds):
+                # A generator, like the method of the real operator. Only the event loop sets
+                # the event, so this times out if the query blocks the loop.
+                loop.call_soon_threadsafe(loop_ran.set)
+                loop_ran_during_query.append(loop_ran.wait(timeout=2))
+                queries.append((query_ds.PatientID, query_ds.StudyInstanceUID))
+                yield _make_series_dataset("1.1", "SR")
+
+        monkeypatch.setattr(wadors_utils, "DicomOperator", FakeOperator)
+
+        query = {"PatientID": "P1", "StudyInstanceUID": "1.2.3"}
+        async for _ in wadors_utils.wado_retrieve_nifti(_make_server(), query, "STUDY"):
+            pass
+
+        assert loop_ran_during_query == [True]
+        assert queries == [("P1", "1.2.3")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "api_error"),
+        [
+            (RetriableDicomError, ServiceUnavailableApiError),
+            (DicomError, BadGatewayApiError),
+        ],
+    )
+    async def test_study_maps_errors_raised_while_finding_series(
+        self, monkeypatch, error, api_error
+    ):
+        class FakeOperator:
+            def __init__(self, server):
+                pass
+
+            def find_series(self, query_ds):
+                yield _make_series_dataset("1.1", "SR")
+                raise error("Query failed")
+
+        monkeypatch.setattr(wadors_utils, "DicomOperator", FakeOperator)
+
+        query = {"PatientID": "P1", "StudyInstanceUID": "1.2.3"}
+        with pytest.raises(api_error, match="Query failed"):
+            async for _ in wadors_utils.wado_retrieve_nifti(_make_server(), query, "STUDY"):
+                pass
+
+    @pytest.mark.asyncio
     async def test_series_level(self, monkeypatch):
         """Series-level should fetch directly without modality filtering."""
 
@@ -147,7 +206,7 @@ class TestWadoRetrieveNifti:
             assert level == "SERIES"
             return [Dataset()]
 
-        async def fake_process_single_fetch(dicom_images):
+        async def fake_process_single_fetch(dicom_images, pseudonym):
             yield ("series.nii.gz", BytesIO(b"data"))
 
         monkeypatch.setattr(wadors_utils, "DicomOperator", lambda s: None)
@@ -175,7 +234,7 @@ class TestWadoRetrieveNifti:
             assert level == "IMAGE"
             return [Dataset()]
 
-        async def fake_process_single_fetch(dicom_images):
+        async def fake_process_single_fetch(dicom_images, pseudonym):
             yield ("image.nii.gz", BytesIO(b"data"))
 
         monkeypatch.setattr(wadors_utils, "DicomOperator", lambda s: None)
@@ -239,6 +298,95 @@ class TestWadoRetrieveNifti:
                 pass
 
 
+# --- Pseudonymization, with real images and dcm2niix ---
+
+# What dcm2niix writes into the JSON file and a pseudonymization replaces
+REPLACED_KEYS = {
+    "InstitutionName",
+    "InstitutionAddress",
+    "InstitutionalDepartmentName",
+    "StationName",
+}
+
+
+class FakeSampleOperator:
+    """Provides the first MR series of the sample images instead of fetching it from a PACS."""
+
+    def __init__(self, server):
+        series: dict[str, list[Dataset]] = {}
+        for ds in load_sample_dicoms():
+            if ds.Modality == "MR":
+                series.setdefault(ds.SeriesInstanceUID, []).append(ds)
+        self.images = series[min(series)]
+
+    def find_series(self, query_ds):
+        yield _make_series_dataset(self.images[0].SeriesInstanceUID, "MR")
+
+    def fetch_series(self, callback, **kwargs):
+        for ds in self.images:
+            callback(ds)
+
+    def fetch_image(self, callback, **kwargs):
+        callback(self.images[0])
+
+
+async def _retrieve_samples(
+    level: Literal["STUDY", "SERIES", "IMAGE"], pseudonym: str | None
+) -> tuple[dict, bytes]:
+    """Get the content of the JSON and of the NIfTI file."""
+    query = {
+        "PatientID": "",
+        "StudyInstanceUID": "1.2",
+        "SeriesInstanceUID": "1.2.3",
+        "SOPInstanceUID": "1.2.3.4",
+    }
+    files = [
+        (filename, content.read())
+        async for filename, content in wadors_utils.wado_retrieve_nifti(
+            _make_server(), query, level, pseudonym
+        )
+    ]
+    sidecar, nifti = [content for filename, content in files if not filename.endswith("val")][:2]
+    return json.loads(sidecar), gzip.decompress(nifti)
+
+
+class TestPseudonymizedNifti:
+    @pytest.fixture(autouse=True)
+    def _use_samples(self, monkeypatch):
+        monkeypatch.setattr(wadors_utils, "DicomOperator", FakeSampleOperator)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", ["STUDY", "SERIES", "IMAGE"])
+    async def test_only_identifying_values_change(self, level: Literal["STUDY", "SERIES", "IMAGE"]):
+        original, original_nifti = await _retrieve_samples(level, None)
+        pseudonymized, pseudonymized_nifti = await _retrieve_samples(level, 'Pseudonym "\u00e4"')
+
+        assert "PatientID" not in original
+        assert pseudonymized.pop("PatientID") == 'Pseudonym "\u00e4"'
+        assert "DeidentificationMethod" not in original
+        assert pseudonymized.pop("DeidentificationMethod")
+        assert original.keys() == pseudonymized.keys()
+        changed = {key for key in original if original[key] != pseudonymized[key]}
+        assert changed == REPLACED_KEYS
+        # This one comes from a private element
+        assert "CoilCombinationMethod" in original
+        assert pseudonymized_nifti == original_nifti
+
+    @pytest.mark.asyncio
+    async def test_salt_makes_replaced_values_repeatable(self, settings):
+        settings.PSEUDONYMIZATION_SALT = ""
+        first, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        second, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        assert first["StationName"] != second["StationName"]
+
+        settings.PSEUDONYMIZATION_SALT = "a" * 32
+        first, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        second, _ = await _retrieve_samples("SERIES", "PSEUDO1")
+        other, _ = await _retrieve_samples("SERIES", "PSEUDO2")
+        assert first == second
+        assert first["StationName"] != other["StationName"]
+
+
 # --- _process_single_fetch tests ---
 
 
@@ -265,7 +413,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -278,6 +426,28 @@ class TestProcessSingleFetch:
 
         filenames = [r[0] for r in results]
         assert filenames == ["scan.json", "scan.nii.gz", "scan.bval", "scan.bvec"]
+
+    @pytest.mark.asyncio
+    async def test_uses_temp_folder_that_is_removed_on_startup(self, tmp_path, monkeypatch):
+        """docker-compose.prod.yml removes /tmp/adit_web_* before the web service starts."""
+        used_folders = []
+
+        def convert(input_dir, output_dir):
+            used_folders.append(input_dir)
+
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        monkeypatch.setattr(
+            wadors_utils, "DicomToNiftiConverter", lambda: MagicMock(convert=convert)
+        )
+        monkeypatch.setattr(wadors_utils, "write_dataset", lambda ds, path: None)
+
+        async for _ in wadors_utils._process_single_fetch([Dataset()]):
+            pass
+
+        assert len(used_folders) == 1
+        assert used_folders[0].parent == tmp_path
+        assert used_folders[0].name.startswith("adit_web_")
+        assert not used_folders[0].exists()
 
     @pytest.mark.asyncio
     async def test_handles_nii_without_gz(self, tmp_path, monkeypatch):
@@ -295,7 +465,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -321,7 +491,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -349,7 +519,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -375,7 +545,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -397,7 +567,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)
@@ -424,7 +594,7 @@ class TestProcessSingleFetch:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def fake_temp_dir():
+        async def fake_temp_dir(prefix):
             yield str(tmp_path)
 
         monkeypatch.setattr(wadors_utils, "TemporaryDirectory", fake_temp_dir)

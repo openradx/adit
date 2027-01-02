@@ -29,8 +29,8 @@ uv add adit-client
 ```python
 from adit_client import AditClient
 
-server_url = "https://adit" # The host URL of the ADIT server
-auth_token = "my_token" # The authentication token generated in your profile
+server_url = "https://adit"  # The host URL of the ADIT server
+auth_token = "my_token"  # The authentication token generated in your profile
 client = AditClient(server_url=server_url, auth_token=auth_token)
 
 # Search for studies. The first parameter is the AE title of the DICOM server
@@ -43,11 +43,15 @@ study_descriptions = [study.StudyDescription for study in studies]
 
 ### Client options
 
-`AditClient(server_url, auth_token, verify=True, trial_protocol_id=None, trial_protocol_name=None)`
+`AditClient(server_url, auth_token, verify=True, trial_protocol_id=None, trial_protocol_name=None, timeout=(20, None))`
 
 - `verify`: `True`/`False` to enable/disable TLS verification, or the path to a CA bundle.
 - `trial_protocol_id` / `trial_protocol_name`: sent along with every retrieve request so the
-  server can set the corresponding DICOM tags on the retrieved data.
+  server can set the corresponding DICOM tags on the retrieved data. NIfTI files don't contain them.
+- `timeout`: seconds, or a `(connect, read)` tuple as in requests. By default, the client waits up to
+  20 s to connect and has no read timeout, as the server only answers a retrieve once the first image
+  arrived from the PACS (the `*_metadata` methods once all arrived, the NIfTI methods once the first
+  series is converted). `store_images` ignores it and waits up to 10 minutes for the answer.
 
 ### Methods
 
@@ -67,9 +71,9 @@ They accept an optional `pseudonym` that makes the server pseudonymize the data 
 - `retrieve_series(ae_title, study_uid, series_uid, pseudonym=None)`, `retrieve_series_metadata(...)`, `iter_series(...)`
 - `retrieve_image(ae_title, study_uid, series_uid, image_uid, pseudonym=None)`, `retrieve_image_metadata(...)`
 
-The server answers a retrieve only once the first image arrived from the PACS (the `*_metadata`
-methods once all arrived), so `AditClient` waits up to 20 s to connect but has no read timeout.
-Pass `timeout=` (seconds, or a `(connect, read)` tuple as in requests) to change that.
+An empty (or blank) `pseudonym` raises `ValueError`, so a missing value can't silently return
+the original data; pass `None` to retrieve the data unpseudonymized. The `iter_*` methods raise
+it when iteration starts.
 
 Store (STOW-RS):
 
@@ -77,9 +81,13 @@ Store (STOW-RS):
 
 NIfTI, returns `(filename, BytesIO)` tuples (the `iter_*` variants stream them):
 
-- `retrieve_nifti_study(ae_title, study_uid)`, `iter_nifti_study(...)`
-- `retrieve_nifti_series(ae_title, study_uid, series_uid)`, `iter_nifti_series(...)`
-- `retrieve_nifti_image(ae_title, study_uid, series_uid, image_uid)`, `iter_nifti_image(...)`
+- `retrieve_nifti_study(ae_title, study_uid, pseudonym=None)`, `iter_nifti_study(...)`
+- `retrieve_nifti_series(ae_title, study_uid, series_uid, pseudonym=None)`, `iter_nifti_series(...)`
+- `retrieve_nifti_image(ae_title, study_uid, series_uid, image_uid, pseudonym=None)`, `iter_nifti_image(...)`
+
+With a `pseudonym`, the server pseudonymizes the data before it converts it, and adds the pseudonym as
+`PatientID` to the JSON files. An empty one raises `ValueError`, as above. Servers with ADIT 0.57.0 or
+older ignore the pseudonym here.
 
 ## License
 

@@ -12,12 +12,11 @@ from pytest_mock import MockerFixture
 from adit.core import tasks as tasks_module
 from adit.core.errors import DicomError, RetriableDicomError
 from adit.core.models import DicomJob, DicomTask
-from adit.core.processors import DicomTaskProcessor
 from adit.core.types import ProcessingResult
 from adit.core.utils.model_utils import get_model_label
 
 from .example_app.factories import ExampleTransferJobFactory, ExampleTransferTaskFactory
-from .example_app.models import ExampleAppSettings, ExampleTransferTask
+from .example_app.models import ExampleTransferTask
 
 
 @pytest.fixture(autouse=True)
@@ -26,44 +25,19 @@ def writable_procrastinate(settings):
     settings.PROCRASTINATE_READONLY_MODELS = False
 
 
-class ExampleProcessor(DicomTaskProcessor):
-    app_name = "Example"
-    dicom_task_class = ExampleTransferTask
-    app_settings_class = ExampleAppSettings
-
-    def process(self) -> ProcessingResult:
-        raise NotImplementedError
-
-
-@pytest.fixture(autouse=True)
-def patch_dicom_processors(mocker: MockerFixture):
-    model_label = get_model_label(ExampleTransferTask)
-    mocker.patch.dict(
-        "adit.core.utils.task_utils.dicom_processors", {f"{model_label}": ExampleProcessor}
-    )
-
-
 @pytest.mark.django_db(transaction=True)
-def test_process_dicom_task_that_succeeds(mocker: MockerFixture):
+def test_process_dicom_task_that_succeeds():
     dicom_job = ExampleTransferJobFactory.create(status=DicomJob.Status.PENDING)
     dicom_task = ExampleTransferTaskFactory.create(
         status=DicomTask.Status.PENDING,
         job=dicom_job,
+        patient_id="succeed",
     )
 
     dicom_job.queue_pending_tasks()
 
     dicom_task.refresh_from_db()
     assert dicom_task.queued_job is not None
-
-    def process(self):
-        return {
-            "status": DicomTask.Status.SUCCESS,
-            "message": "Success!",
-            "log": "",
-        }
-
-    mocker.patch.object(ExampleProcessor, "process", process)
 
     run_worker_once()
 
@@ -78,26 +52,18 @@ def test_process_dicom_task_that_succeeds(mocker: MockerFixture):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_process_dicom_task_that_fails(mocker: MockerFixture):
+def test_process_dicom_task_that_fails():
     dicom_job = ExampleTransferJobFactory.create(status=DicomJob.Status.PENDING)
     dicom_task = ExampleTransferTaskFactory.create(
         status=DicomTask.Status.PENDING,
         job=dicom_job,
+        patient_id="fail",
     )
 
     dicom_job.queue_pending_tasks()
 
     dicom_task.refresh_from_db()
     assert dicom_task.queued_job is not None
-
-    def process(self):
-        return {
-            "status": DicomTask.Status.FAILURE,
-            "message": "Failure!",
-            "log": "",
-        }
-
-    mocker.patch.object(ExampleProcessor, "process", process)
 
     run_worker_once()
 
@@ -112,22 +78,18 @@ def test_process_dicom_task_that_fails(mocker: MockerFixture):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_process_dicom_task_that_should_be_retried(mocker: MockerFixture):
+def test_process_dicom_task_that_should_be_retried():
     dicom_job = ExampleTransferJobFactory.create(status=DicomJob.Status.PENDING)
     dicom_task = ExampleTransferTaskFactory.create(
         status=DicomTask.Status.PENDING,
         job=dicom_job,
+        patient_id="raise-retriable",
     )
 
     dicom_job.queue_pending_tasks()
 
     dicom_task.refresh_from_db()
     assert dicom_task.queued_job is not None
-
-    def process(self):
-        raise RetriableDicomError("Retriable error!")
-
-    mocker.patch.object(ExampleProcessor, "process", process)
 
     run_worker_once()
 
@@ -142,22 +104,18 @@ def test_process_dicom_task_that_should_be_retried(mocker: MockerFixture):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_process_dicom_task_that_raises(mocker: MockerFixture):
+def test_process_dicom_task_that_raises():
     dicom_job = ExampleTransferJobFactory.create(status=DicomJob.Status.PENDING)
     dicom_task = ExampleTransferTaskFactory.create(
         status=DicomTask.Status.PENDING,
         job=dicom_job,
+        patient_id="raise",
     )
 
     dicom_job.queue_pending_tasks()
 
     dicom_task.refresh_from_db()
     assert dicom_task.queued_job is not None
-
-    def process(self):
-        raise Exception("Unexpected error!")
-
-    mocker.patch.object(ExampleProcessor, "process", process)
 
     run_worker_once()
 
@@ -172,7 +130,7 @@ def test_process_dicom_task_that_raises(mocker: MockerFixture):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_process_dicom_task_transitions_to_failure_after_max_retries(mocker: MockerFixture):
+def test_process_dicom_task_transitions_to_failure_after_max_retries():
     """Test that a task correctly transitions to FAILURE after exhausting all retries.
 
     This test verifies the fix for the off-by-one error where tasks would stay in
@@ -191,19 +149,13 @@ def test_process_dicom_task_transitions_to_failure_after_max_retries(mocker: Moc
     dicom_task = ExampleTransferTaskFactory.create(
         status=DicomTask.Status.PENDING,
         job=dicom_job,
+        patient_id="raise-retriable",
     )
 
     dicom_job.queue_pending_tasks()
 
     dicom_task.refresh_from_db()
     assert dicom_task.queued_job is not None
-
-    error_message = "Connection refused by server"
-
-    def process(self):
-        raise RetriableDicomError(error_message)
-
-    mocker.patch.object(ExampleProcessor, "process", process)
 
     # Set the job's attempts to max_attempts-1 to simulate this being the final attempt
     # Procrastinate's attempts is 0-indexed (counts previous attempts), so:
@@ -222,7 +174,7 @@ def test_process_dicom_task_transitions_to_failure_after_max_retries(mocker: Moc
     dicom_task.refresh_from_db()
     assert dicom_task.status == DicomTask.Status.FAILURE
     # On final attempt, message should be the actual error, not "will be retried"
-    assert dicom_task.message == error_message
+    assert dicom_task.message == "Retriable error!"
     assert "Task failed, but will be retried" not in dicom_task.message
 
 
@@ -230,59 +182,21 @@ def test_process_dicom_task_transitions_to_failure_after_max_retries(mocker: Moc
 # Direct _run_dicom_task tests
 #
 # These exercise the task-processing layer (including the pglock.advisory
-# distributed-lock + post_process path) without spawning a real pebble
-# subprocess. The pebble process/thread helpers are stubbed so the processor's
-# process() runs in-process and we control the future result, cancellation and
-# timeouts deterministically.
+# distributed-lock + post_process path) without spawning a real process, see
+# test_task_process.py for those. We control its result, cancellation and timeouts
+# deterministically.
 # ---------------------------------------------------------------------------
 
 
-class _FakeFuture:
-    def __init__(self, result=None, exc: Exception | None = None):
-        self._result = result
-        self._exc = exc
-
-    def done(self) -> bool:
-        return True
-
-    def result(self):
-        if self._exc is not None:
-            raise self._exc
-        return self._result
-
-
-def _install_pebble_stubs(
+def _stub_process(
     mocker: MockerFixture,
     *,
-    future: _FakeFuture,
+    result: ProcessingResult | None = None,
+    error: Exception | None = None,
 ) -> None:
-    """Replace pebble's process/thread decorators so no real subprocess/thread runs.
-
-    `concurrent.process(...)` returns a decorator; the decorated callable returns
-    our fake future. `concurrent.thread()` returns a decorator whose callable is a
-    no-op (the monitor loop is irrelevant when the future is already done).
-    """
-
-    def fake_process(*p_args, **p_kwargs):
-        def decorator(func):
-            def wrapper(*args, **kwargs):
-                return future
-
-            return wrapper
-
-        return decorator
-
-    def fake_thread(*t_args, **t_kwargs):
-        def decorator(func):
-            def wrapper(*args, **kwargs):
-                return None
-
-            return wrapper
-
-        return decorator
-
-    mocker.patch.object(tasks_module.concurrent, "process", side_effect=fake_process)
-    mocker.patch.object(tasks_module.concurrent, "thread", side_effect=fake_thread)
+    mocker.patch.object(
+        tasks_module, "run_dicom_task_process", return_value=result, side_effect=error
+    )
 
 
 def _make_context(attempts: int = 0) -> JobContext:
@@ -313,7 +227,7 @@ def test_run_dicom_task_success_sets_job_in_progress_then_finishes(mocker: Mocke
         "message": "All good",
         "log": "some log",
     }
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=result))
+    _stub_process(mocker, result=result)
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -337,7 +251,7 @@ def test_run_dicom_task_handles_cancellation(mocker: MockerFixture):
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=futures.CancelledError()))
+    _stub_process(mocker, error=futures.CancelledError())
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -354,7 +268,7 @@ def test_run_dicom_task_handles_timeout(mocker: MockerFixture):
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=futures.TimeoutError()))
+    _stub_process(mocker, error=futures.TimeoutError())
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -371,7 +285,7 @@ def test_run_dicom_task_retriable_error_below_max_marks_pending_and_reraises(
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=RetriableDicomError("transient")))
+    _stub_process(mocker, error=RetriableDicomError("transient"))
 
     # attempts=0 -> 0 + 1 < 3 -> should be retried
     with pytest.raises(RetriableDicomError, match="transient"):
@@ -391,7 +305,7 @@ def test_run_dicom_task_retriable_error_on_final_attempt_marks_failure(
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=RetriableDicomError("permanent")))
+    _stub_process(mocker, error=RetriableDicomError("permanent"))
 
     # attempts=2 -> 2 + 1 < 3 is False -> FAILURE (with default DICOM_TASK_MAX_ATTEMPTS=3)
     with pytest.raises(RetriableDicomError, match="permanent"):
@@ -410,7 +324,7 @@ def test_run_dicom_task_unexpected_error_marks_failure_with_traceback(
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=ValueError("kaboom")))
+    _stub_process(mocker, error=ValueError("kaboom"))
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -427,7 +341,7 @@ def test_run_dicom_task_non_retriable_dicom_error_marks_failure(mocker: MockerFi
     dicom_task = ExampleTransferTaskFactory.create(status=DicomTask.Status.PENDING, job=dicom_job)
     model_label = get_model_label(ExampleTransferTask)
 
-    _install_pebble_stubs(mocker, future=_FakeFuture(exc=DicomError("bad config")))
+    _stub_process(mocker, error=DicomError("bad config"))
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -448,12 +362,11 @@ def test_run_dicom_task_skips_delivery_when_task_is_not_pending(
         status=task_status, job=dicom_job, attempts=1, message="untouched"
     )
     model_label = get_model_label(ExampleTransferTask)
-    process = mocker.patch.object(ExampleProcessor, "process")
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=None))
+    run_process = mocker.patch.object(tasks_module, "run_dicom_task_process")
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
-    process.assert_not_called()
+    run_process.assert_not_called()
     dicom_task.refresh_from_db()
     dicom_job.refresh_from_db()
     assert dicom_task.status == task_status
@@ -471,7 +384,7 @@ def test_run_dicom_task_claim_increments_attempts_and_sets_start(mocker: MockerF
     )
     model_label = get_model_label(ExampleTransferTask)
     result: ProcessingResult = {"status": DicomTask.Status.SUCCESS, "message": "", "log": ""}
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=result))
+    _stub_process(mocker, result=result)
 
     tasks_module._run_dicom_task(_make_context(), model_label, dicom_task.pk)
 
@@ -496,7 +409,7 @@ def test_run_dicom_task_claim_stamps_the_delivering_row(mocker: MockerFixture):
         "message": "All good",
         "log": "",
     }
-    _install_pebble_stubs(mocker, future=_FakeFuture(result=result))
+    _stub_process(mocker, result=result)
 
     context = _make_context()
     assert context.job

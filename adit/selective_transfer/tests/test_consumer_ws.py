@@ -10,6 +10,8 @@ Covered:
   * connect() rejects an unauthenticated user (close code 4401) and accepts an
     authenticated, permitted user.
   * receive_json without the add-permission returns an access-denied message.
+  * An open connection is denied once the user was deactivated, removed from the active
+    group or lost the permission.
   * An invalid `action` is rejected with an error message.
   * A `query` action dispatches to `DicomOperator.find_studies` and streams the
     rendered results (the queried PatientID appears in the streamed HTML).
@@ -27,6 +29,8 @@ Notes:
     cross the async/sync (and thread) boundary and need committed rows.
 """
 
+import asyncio
+import threading
 from typing import cast
 from unittest.mock import MagicMock
 
@@ -39,6 +43,7 @@ from channels.testing import WebsocketCommunicator
 from django.contrib.auth.models import AnonymousUser, Group
 from pydicom import Dataset
 
+from adit.core.errors import OperationAbortedError
 from adit.core.factories import DicomServerFactory
 from adit.core.models import DicomServer
 from adit.core.utils.auth_utils import grant_access
@@ -221,6 +226,41 @@ async def test_receive_without_permission_returns_access_denied():
     await communicator.disconnect()
 
 
+def _deactivate(user: User) -> None:
+    User.objects.filter(pk=user.pk).update(is_active=False)
+
+
+def _remove_permissions(user: User) -> None:
+    for group in user.groups.all():
+        group.permissions.clear()
+
+
+def _remove_from_group(user: User) -> None:
+    user.groups.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("revoke_access", [_deactivate, _remove_permissions, _remove_from_group])
+async def test_open_connection_is_denied_after_access_was_revoked(revoke_access):
+    user, source, destination = await database_sync_to_async(_build_user_with_access)()
+    communicator = await _connect(user)
+    await communicator.connect()
+
+    # An allowed action first, as Django caches the permissions on the user object
+    await communicator.send_json_to({"action": "reset"})
+    assert "Access denied" not in await _receive_text(communicator)
+
+    await database_sync_to_async(revoke_access)(user)
+
+    payload = _query_payload(source, destination)
+    payload.update({"action": "transfer", "selected_studies": ["PAT1\\1.2.3"]})
+    await communicator.send_json_to(payload)
+    assert "Access denied" in await _receive_text(communicator)
+    assert await SelectiveTransferJob.objects.acount() == 0
+    await communicator.disconnect()
+
+
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_invalid_action_is_rejected():
@@ -252,9 +292,7 @@ async def test_query_dispatches_to_operator_and_streams_results(monkeypatch):
     def fake_operator_factory(server):
         captured["server"] = server
         op = MagicMock()
-        op.find_studies.return_value = iter(
-            [_make_result_study("PAT-QUERY-123", "1.2.3.4.5")]
-        )
+        op.find_studies.return_value = iter([_make_result_study("PAT-QUERY-123", "1.2.3.4.5")])
         op.abort.return_value = None
         return op
 
@@ -299,6 +337,41 @@ async def test_query_with_no_results_reports_no_studies(monkeypatch):
     await communicator.receive_from(timeout=5)  # spinner
     rest = await _drain(communicator, timeout=6)
     assert "No studies found" in rest
+    await _safe_disconnect(communicator)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_canceled_query_shows_no_error(monkeypatch):
+    user, source, destination = await database_sync_to_async(_build_user_with_access)()
+    querying = threading.Event()
+    aborted = threading.Event()
+
+    def find_studies(*args, **kwargs):
+        querying.set()
+        aborted.wait(10)
+        raise OperationAbortedError("Aborted")
+        yield
+
+    def fake_operator_factory(server):
+        op = MagicMock()
+        op.find_studies.side_effect = find_studies
+        op.abort.side_effect = aborted.set
+        return op
+
+    monkeypatch.setattr(consumers_module, "DicomOperator", fake_operator_factory)
+
+    communicator = await _connect(user)
+    await communicator.connect()
+    await communicator.send_json_to(_query_payload(source, destination))
+    await communicator.receive_from(timeout=5)  # spinner
+    assert await asyncio.to_thread(querying.wait, 5)
+
+    await communicator.send_json_to({"action": "cancel"})
+    rest = await _drain(communicator, timeout=3)
+
+    assert aborted.is_set()
+    assert "Something went wrong" not in rest
     await _safe_disconnect(communicator)
 
 
@@ -441,9 +514,7 @@ async def test_transfer_over_limit_rejected_for_non_staff():
 @pytest.mark.django_db(transaction=True)
 async def test_transfer_over_limit_allowed_for_staff():
     """A staff user may transfer more than 10 studies (guard does not apply)."""
-    user, source, destination = await database_sync_to_async(_build_user_with_access)(
-        is_staff=True
-    )
+    user, source, destination = await database_sync_to_async(_build_user_with_access)(is_staff=True)
 
     communicator = await _connect(user)
     await communicator.connect()
@@ -524,9 +595,7 @@ def test_transfer_selected_studies_guard_raises_value_error():
 
     before = SelectiveTransferJob.objects.count()
     with pytest.raises(ValueError, match="Maximum 10 studies"):
-        consumer.transfer_selected_studies(
-            user, form, [f"P{i}\\1.2.{i}" for i in range(11)]
-        )
+        consumer.transfer_selected_studies(user, form, [f"P{i}\\1.2.{i}" for i in range(11)])
     # Guard precedes form.save(): nothing was persisted.
     assert SelectiveTransferJob.objects.count() == before
 
@@ -557,9 +626,7 @@ def test_transfer_selected_studies_creates_job_and_tasks_unit():
     form = _valid_transfer_form(user, source, destination)
     assert form.is_valid(), form.errors
 
-    job = consumer.transfer_selected_studies(
-        user, form, ["AAA\\1.1", "BBB\\2.2", "CCC\\3.3"]
-    )
+    job = consumer.transfer_selected_studies(user, form, ["AAA\\1.1", "BBB\\2.2", "CCC\\3.3"])
 
     assert job.owner == user
     assert job.status == SelectiveTransferJob.Status.PENDING

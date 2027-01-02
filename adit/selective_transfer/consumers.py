@@ -13,7 +13,6 @@ from adit_radis_shared.common.utils.debounce import debounce
 from asgiref.sync import async_to_sync
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
-from crispy_forms.utils import render_crispy_form
 from django.conf import settings
 from django.db import connections
 from django.template.loader import render_to_string
@@ -23,7 +22,7 @@ from django.utils.translation import (
 )
 from requests.exceptions import HTTPError
 
-from adit.core.errors import DicomError
+from adit.core.errors import DicomError, OperationAbortedError
 from adit.core.models import DicomNode
 from adit.core.utils.dicom_dataset import QueryDataset, ResultDataset
 from adit.core.utils.dicom_operator import DicomOperator
@@ -49,6 +48,10 @@ async def async_lock(_lock):
         yield  # the lock is held
     finally:
         _lock.release()
+
+
+def render_query_form(form: SelectiveTransferJobForm) -> str:
+    return render_to_string("selective_transfer/_query_form.html", {"form": form})
 
 
 def render_error_message(message) -> str:
@@ -185,8 +188,17 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def check_permission(self) -> str | None:
-        if not self.user:
+        # The connection can outlive a change of the user, their group or their permissions
+        user = User.objects.filter(pk=self.user.pk, is_active=True).first()
+        if not user:
             return render_error_message("Access denied. You must be logged in.")
+        self.user = user
+
+        # ActiveGroupMiddleware corrects the active group, but only on the next HTTP request
+        if user.active_group and not user.groups.filter(pk=user.active_group.pk).exists():
+            return render_error_message(
+                "Access denied. You are no longer in your active group. Please reload the page."
+            )
 
         if not self.user.has_perm("selective_transfer.add_selectivetransferjob"):
             return render_error_message("Access denied. You don't have the proper permission.")
@@ -196,7 +208,7 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def _build_form_error_response(self, form: SelectiveTransferJobForm, message: str) -> str:
         with override(getattr(self, "user_language", settings.LANGUAGE_CODE)):
-            rendered_form: str = render_crispy_form(form)
+            rendered_form: str = render_query_form(form)
             rendered_error_message: str = render_error_message(message)
             return rendered_form + rendered_error_message
 
@@ -264,7 +276,7 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
                 if message_id == self.current_message_id:
                     self.send_query_response(form, received_studies, False)
 
-        except ConnectionError:
+        except (ConnectionError, OperationAbortedError):
             # Ignore connection aborts (most probably from ourself)
             # Maybe we should check here if we really aborted the connection
             pass
@@ -308,7 +320,7 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
         try:
             # Rerender form to remove potential previous error messages
             with override(getattr(self, "user_language", settings.LANGUAGE_CODE)):
-                rendered_form = render_crispy_form(form)
+                rendered_form = render_query_form(form)
 
                 studies = sorted(
                     studies,
@@ -358,7 +370,7 @@ class SelectiveTransferConsumer(AsyncJsonWebsocketConsumer):
         self, form: SelectiveTransferJobForm, selected_studies: list[str]
     ) -> str:
         with override(getattr(self, "user_language", settings.LANGUAGE_CODE)):
-            rendered_form: str = render_crispy_form(form)
+            rendered_form: str = render_query_form(form)
 
             try:
                 job = self.transfer_selected_studies(self.user, form, selected_studies)

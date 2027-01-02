@@ -1,6 +1,7 @@
 import errno
 import json
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
 from django.conf import settings
+from django.db import connection, transaction
 from django.utils import timezone
 from pydicom import Dataset
 from pytest_mock import MockerFixture
@@ -821,14 +823,9 @@ def _make_process_env(
 
     # Mock DB operations used by the processor
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "filter",
-        return_value=mocker.MagicMock(delete=mocker.MagicMock()),
-    )
-    mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_replace_volumes",
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
     mocker.patch.object(MassTransferVolume, "save")
 
@@ -879,14 +876,9 @@ def _make_process_env_server_dest(
 
     # Mock DB operations used by the processor
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "filter",
-        return_value=mocker.MagicMock(delete=mocker.MagicMock()),
-    )
-    mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_replace_volumes",
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
     mocker.patch.object(MassTransferVolume, "save")
 
@@ -989,35 +981,37 @@ def test_process_returns_success_for_empty_partition(mocker: MockerFixture, tmp_
     assert "No series found" in result["message"]
 
 
-def test_process_cleans_partition_on_retry(mocker: MockerFixture, tmp_path: Path):
-    """On retry, ALL pre-existing volumes for the partition are deleted and rediscovered."""
-    processor = _make_process_env(mocker, tmp_path)
-    series = [
-        _make_discovered(series_uid="s-1"),
-        _make_discovered(series_uid="s-2"),
-    ]
-
-    mocker.patch.object(processor, "_discover_series", return_value=series)
-
-    # Track the delete call on the volume queryset
-    mock_filter_qs = mocker.MagicMock()
-    mocker.patch.object(MassTransferVolume.objects, "filter", return_value=mock_filter_qs)
-
-    export_calls = []
-
-    def fake_export(*args, **kwargs):
-        export_calls.append(1)
-        return (1, "", "")
-
-    mocker.patch.object(processor, "_export_series", side_effect=fake_export)
+@pytest.mark.django_db
+def test_process_cleans_partition_on_retry(mocker: MockerFixture, mass_transfer_env):
+    """On retry, the files and volumes of the partition are replaced, others are kept."""
+    env = mass_transfer_env
+    other_volume = _make_other_partition_volume(env.job)
+    MassTransferVolume.objects.create(
+        job=env.job,
+        partition_key=env.task.partition_key,
+        study_instance_uid="old-study",
+        series_instance_uid="old-series",
+        study_datetime=timezone.now(),
+    )
+    partition_path = _destination_base_dir(env.destination, env.job) / env.task.partition_key
+    partition_path.mkdir(parents=True)
+    (partition_path / "old.dcm").touch()
+    processor = MassTransferTaskProcessor(env.task)
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=f"s-{i}") for i in range(2)],
+    )
+    export = mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
 
     result = processor.process()
 
-    # All pre-existing volumes for the partition were deleted
-    mock_filter_qs.delete.assert_called_once()
-    # Both series were exported fresh (no skipping)
-    assert len(export_calls) == 2
     assert result["status"] == MassTransferTask.Status.SUCCESS
+    assert export.call_count == 2
+    assert not (partition_path / "old.dcm").exists()
+    series_uids = MassTransferVolume.objects.values_list("series_instance_uid", flat=True)
+    assert set(series_uids) == {other_volume.series_instance_uid, "s-0", "s-1"}
 
 
 # ---------------------------------------------------------------------------
@@ -1051,14 +1045,20 @@ def test_process_server_destination_cleans_volumes_on_retry(mocker: MockerFixtur
 
     mocker.patch.object(processor, "_discover_series", return_value=series)
 
-    mock_filter_qs = mocker.MagicMock()
-    mocker.patch.object(MassTransferVolume.objects, "filter", return_value=mock_filter_qs)
+    replace_volumes = mocker.patch.object(
+        processor,
+        "_replace_volumes",
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
+    )
 
     mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
 
     processor.process()
 
-    mock_filter_qs.delete.assert_called_once()
+    mass_task = processor.mass_task
+    replace_volumes.assert_called_once_with(
+        mass_task.job, mass_task.partition_key, mocker.ANY, None
+    )
 
 
 def test_process_server_destination_closes_dest_operator(mocker: MockerFixture):
@@ -1458,6 +1458,152 @@ def test_process_creates_volume_records_on_success(mocker: MockerFixture, mass_t
     assert vol.status == MassTransferVolume.Status.EXPORTED
     assert vol.patient_id == "PAT1"
     assert vol.task == env.task
+
+
+def _make_other_partition_volume(job: MassTransferJob) -> MassTransferVolume:
+    return MassTransferVolume.objects.create(
+        job=job,
+        partition_key="20240102",
+        study_instance_uid="other-study",
+        series_instance_uid="other-series",
+        study_datetime=timezone.now(),
+    )
+
+
+@pytest.mark.django_db
+def test_process_transfers_nothing_above_series_limit(
+    mocker: MockerFixture, mass_transfer_env, settings
+):
+    env = mass_transfer_env
+    settings.MASS_TRANSFER_MAX_SERIES_PER_JOB = 2
+    other_volume = _make_other_partition_volume(env.job)
+    processor = MassTransferTaskProcessor(env.task)
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=f"s-{i}") for i in range(2)],
+    )
+    export = mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+
+    with pytest.raises(DicomError, match="at most 2 series.*Split the date range") as exc_info:
+        processor.process()
+
+    assert not isinstance(exc_info.value, RetriableDicomError)
+    export.assert_not_called()
+    assert list(MassTransferVolume.objects.filter(job=env.job)) == [other_volume]
+
+
+@pytest.mark.django_db
+def test_process_keeps_transferred_data_above_series_limit(
+    mocker: MockerFixture, mass_transfer_env, settings
+):
+    env = mass_transfer_env
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_discover_series", return_value=[_make_discovered()]
+    )
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_export_series", side_effect=_fake_export_success
+    )
+    _make_other_partition_volume(env.job)
+    MassTransferTaskProcessor(env.task).process()
+    volumes = list(MassTransferVolume.objects.filter(job=env.job).values())
+    partition_path = _destination_base_dir(env.task.destination, env.job) / env.task.partition_key
+    partition_path.mkdir(parents=True, exist_ok=True)
+    (partition_path / "image.dcm").touch()
+
+    settings.MASS_TRANSFER_MAX_SERIES_PER_JOB = 1
+    with pytest.raises(DicomError, match="at most 1 series"):
+        MassTransferTaskProcessor(env.task).process()
+
+    assert (partition_path / "image.dcm").exists()
+    assert list(MassTransferVolume.objects.filter(job=env.job).values()) == volumes
+
+
+@pytest.mark.django_db
+def test_process_keeps_volumes_if_files_cannot_be_deleted(mocker: MockerFixture, mass_transfer_env):
+    env = mass_transfer_env
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_discover_series", return_value=[_make_discovered()]
+    )
+    export = mocker.patch.object(
+        MassTransferTaskProcessor, "_export_series", side_effect=_fake_export_success
+    )
+    MassTransferTaskProcessor(env.task).process()
+    volumes = list(MassTransferVolume.objects.filter(job=env.job).values())
+    partition_path = _destination_base_dir(env.destination, env.job) / env.task.partition_key
+    partition_path.mkdir(parents=True, exist_ok=True)
+    export.reset_mock()
+
+    rmtree = mocker.patch(
+        "adit.mass_transfer.processors.shutil.rmtree", side_effect=OSError("Folder is in use")
+    )
+    with pytest.raises(OSError, match="Folder is in use"):
+        MassTransferTaskProcessor(env.task).process()
+
+    rmtree.assert_called_once_with(partition_path)
+    export.assert_not_called()
+    assert list(MassTransferVolume.objects.filter(job=env.job).values()) == volumes
+
+
+@pytest.mark.django_db(transaction=True)
+def test_process_does_not_lock_job_while_deleting_files(mocker: MockerFixture, mass_transfer_env):
+    env = mass_transfer_env
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_discover_series", return_value=[_make_discovered()]
+    )
+    mocker.patch.object(
+        MassTransferTaskProcessor, "_export_series", side_effect=_fake_export_success
+    )
+    partition_path = _destination_base_dir(env.destination, env.job) / env.task.partition_key
+    partition_path.mkdir(parents=True)
+
+    def lock_job():
+        try:
+            with transaction.atomic():
+                jobs = MassTransferJob.objects.select_for_update(nowait=True, no_key=True)
+                return jobs.get(pk=env.job.pk)
+        finally:
+            connection.close()
+
+    def lock_job_in_other_connection(path: Path):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(lock_job).result() == env.job
+
+    rmtree = mocker.patch(
+        "adit.mass_transfer.processors.shutil.rmtree", side_effect=lock_job_in_other_connection
+    )
+
+    result = MassTransferTaskProcessor(env.task).process()
+
+    rmtree.assert_called_once_with(partition_path)
+    assert result["status"] == MassTransferTask.Status.SUCCESS
+
+
+@pytest.mark.django_db
+def test_process_can_reach_series_limit_again_on_retry(
+    mocker: MockerFixture, mass_transfer_env, settings
+):
+    env = mass_transfer_env
+    settings.MASS_TRANSFER_MAX_SERIES_PER_JOB = 3
+    _make_other_partition_volume(env.job)
+    mocker.patch("adit.mass_transfer.processors.DicomOperator")
+
+    for _ in range(2):
+        processor = MassTransferTaskProcessor(env.task)
+        mocker.patch.object(
+            processor,
+            "_discover_series",
+            return_value=[_make_discovered(series_uid=f"s-{i}") for i in range(2)],
+        )
+        mocker.patch.object(processor, "_export_series", side_effect=_fake_export_success)
+
+        assert processor.process()["status"] == MassTransferTask.Status.SUCCESS
+
+    assert MassTransferVolume.objects.filter(job=env.job).count() == 3
 
 
 @pytest.mark.django_db
@@ -2048,9 +2194,7 @@ def test_extract_dicom_metadata_pseudonymized_has_no_real_data(tmp_path: Path):
 
 @pytest.mark.django_db
 def test_create_pending_volumes_deterministic_pseudonym():
-    """Seeded pseudonymizer with salt: volumes get deterministic pseudonyms."""
-    from adit.core.utils.pseudonymizer import Pseudonymizer
-
+    """With a salt, volumes get deterministic pseudonyms."""
     user = UserFactory.create()
     source = DicomServerFactory.create()
     destination = DicomFolderFactory.create()
@@ -2079,7 +2223,6 @@ def test_create_pending_volumes_deterministic_pseudonym():
     from adit.core.utils.pseudonymizer import compute_pseudonym
     from adit.mass_transfer.processors import _DETERMINISTIC_PSEUDONYM_LENGTH
 
-    ps = Pseudonymizer(seed="test-seed-123")
     expected_pat1 = compute_pseudonym(
         "test-seed-123", "PAT1", length=_DETERMINISTIC_PSEUDONYM_LENGTH
     )
@@ -2093,7 +2236,7 @@ def test_create_pending_volumes_deterministic_pseudonym():
     ]
 
     processor = MassTransferTaskProcessor(task)
-    volumes = processor._create_pending_volumes(series, job, ps)
+    volumes = processor._create_pending_volumes(series, job)
 
     assert len(volumes) == 2
     assert volumes[0].pseudonym == expected_pat1
@@ -2107,12 +2250,12 @@ def test_create_pending_volumes_deterministic_pseudonym():
 
 
 def test_create_pending_volumes_no_anonymization(mocker: MockerFixture):
-    """Without pseudonymizer, volumes have empty pseudonym."""
+    """Without pseudonymization, volumes have an empty pseudonym."""
     processor = _make_processor(mocker)
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_replace_volumes",
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
 
     series = [
@@ -2121,28 +2264,26 @@ def test_create_pending_volumes_no_anonymization(mocker: MockerFixture):
     ]
 
     mock_job = mocker.MagicMock()
+    mock_job.pseudonymize = False
     mock_job.pseudonym_salt = ""
 
-    volumes = processor._create_pending_volumes(series, mock_job, None)
+    volumes = processor._create_pending_volumes(series, mock_job)
 
     assert volumes[0].pseudonym == ""
     assert volumes[1].pseudonym == ""
 
 
 def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
-    """With pseudonymizer but no salt, volumes get per-study random pseudonyms."""
-    from adit.core.utils.pseudonymizer import Pseudonymizer
-
+    """Without a salt, volumes get per-study random pseudonyms."""
     processor = _make_processor(mocker)
     mocker.patch.object(
-        MassTransferVolume.objects,
-        "bulk_create",
-        side_effect=lambda objs: objs,
+        MassTransferTaskProcessor,
+        "_replace_volumes",
+        side_effect=lambda job, partition_key, volumes, partition_path: volumes,
     )
 
-    ps = Pseudonymizer()
-
     mock_job = mocker.MagicMock()
+    mock_job.pseudonymize = True
     mock_job.pseudonym_salt = ""
 
     series = [
@@ -2151,7 +2292,7 @@ def test_create_pending_volumes_random_assigns_per_study(mocker: MockerFixture):
         _make_discovered(patient_id="PAT1", study_uid="study-B", series_uid="s-3"),
     ]
 
-    volumes = processor._create_pending_volumes(series, mock_job, ps)
+    volumes = processor._create_pending_volumes(series, mock_job)
 
     # Same study → same pseudonym
     assert volumes[0].pseudonym == volumes[1].pseudonym
@@ -2464,9 +2605,242 @@ def test_process_output_path_includes_job_folder(mocker: MockerFixture, tmp_path
     assert expected_prefix in str(export_paths[0])
 
 
+def _process_series_without_number(
+    mocker: MockerFixture, processor: MassTransferTaskProcessor
+) -> tuple[str, dict]:
+    """Run process() on a sample image whose series has no SeriesNumber.
+
+    Returns the original SeriesInstanceUID and the result of process().
+    """
+    sample_file = next((Path(settings.BASE_PATH) / "samples" / "dicoms").rglob("*.dcm"))
+    series_uid = str(read_dataset(sample_file).SeriesInstanceUID)
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=series_uid, series_number=None)],
+    )
+
+    def fetch_series(*, callback, **kwargs):
+        callback(read_dataset(sample_file))
+
+    operator_class = mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    operator_class.return_value.fetch_series.side_effect = fetch_series
+    processor.mass_task.job.trial_protocol_id = ""
+    processor.mass_task.job.trial_protocol_name = ""
+
+    return series_uid, processor.process()
+
+
+@pytest.mark.parametrize("pseudonym_salt", ["some-salt", ""])
+def test_process_names_folder_after_pseudonymized_series_uid(
+    mocker: MockerFixture, tmp_path: Path, pseudonym_salt: str
+):
+    processor = _make_process_env(mocker, tmp_path, pseudonym_salt=pseudonym_salt)
+
+    original_uid, result = _process_series_without_number(mocker, processor)
+
+    assert result["status"] == MassTransferTask.Status.SUCCESS
+    [file_path] = (tmp_path / "output").rglob("*.dcm")
+    assert original_uid not in str(file_path)
+    assert file_path.parent.name == f"Axial_{read_dataset(file_path).SeriesInstanceUID}"
+
+
+def _export_studies(
+    mocker: MockerFixture,
+    processor: MassTransferTaskProcessor,
+    output_path: Path,
+    series: list[DiscoveredSeries],
+) -> dict[str, Dataset]:
+    """Run process() on sample images of a patient whose other data is always the same.
+
+    Returns the exported dataset of each series, by the original SeriesInstanceUID.
+    """
+    sample_file = next((Path(settings.BASE_PATH) / "samples" / "dicoms").rglob("*.dcm"))
+    mocker.patch.object(processor, "_discover_series", return_value=series)
+
+    def fetch_series(*, study_uid, series_uid, callback, **kwargs):
+        ds = read_dataset(sample_file)
+        ds.StudyInstanceUID = study_uid
+        ds.SeriesInstanceUID = series_uid
+        ds.SOPInstanceUID = f"{series_uid}.1"
+        # Pseudonymization keeps the description
+        ds.SeriesDescription = series_uid
+        ds.FrameOfReferenceUID = "1.2.3.4"
+        ds.PatientBirthDate = "19700315"
+        ds.OtherPatientIDs = "OTHER-ID"
+        ds.ReferringPhysicianName = "Doe^Jane"
+        callback(ds)
+
+    operator_class = mocker.patch("adit.mass_transfer.processors.DicomOperator")
+    operator_class.return_value.fetch_series.side_effect = fetch_series
+    mocker.patch("adit.mass_transfer.processors._DELAY_BETWEEN_STUDIES", 0)
+    processor.mass_task.job.trial_protocol_id = ""
+    processor.mass_task.job.trial_protocol_name = ""
+
+    assert processor.process()["status"] == MassTransferTask.Status.SUCCESS
+
+    datasets = [read_dataset(path) for path in output_path.rglob("*.dcm")]
+    return {ds.SeriesDescription: ds for ds in datasets}
+
+
+_REPLACED_PATIENT_DATA = [
+    "PatientID",
+    "PatientName",
+    "PatientBirthDate",
+    "OtherPatientIDs",
+    "ReferringPhysicianName",
+    "FrameOfReferenceUID",
+]
+
+
+def test_process_random_mode_shares_no_replaced_data_between_studies(
+    mocker: MockerFixture, tmp_path: Path
+):
+    # Fixed seeds, as random ones could give both studies the same date offset
+    mocker.patch(
+        "adit.mass_transfer.processors.secrets.token_hex",
+        side_effect=[f"seed-{i}" for i in range(4)],
+    )
+    processor = _make_process_env(mocker, tmp_path, pseudonym_salt="")
+
+    exported = _export_studies(
+        mocker,
+        processor,
+        tmp_path / "output",
+        [
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.1"),
+            _make_discovered(patient_id="PAT1", study_uid="1.2.2", series_uid="1.2.2.1"),
+        ],
+    )
+
+    for keyword in _REPLACED_PATIENT_DATA:
+        assert exported["1.2.1.1"][keyword].value != exported["1.2.2.1"][keyword].value, keyword
+
+
+def test_process_random_mode_keeps_series_of_a_study_together(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path, pseudonym_salt="")
+
+    exported = _export_studies(
+        mocker,
+        processor,
+        tmp_path / "output",
+        [
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.1"),
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.2"),
+            # The PACS has another patient ID for this series
+            _make_discovered(patient_id="PAT2", study_uid="1.2.1", series_uid="1.2.1.3"),
+        ],
+    )
+
+    assert len(exported) == 3
+    for keyword in ["StudyInstanceUID", *_REPLACED_PATIENT_DATA]:
+        assert len({str(ds[keyword].value) for ds in exported.values()}) == 1, keyword
+
+
+def test_process_linking_mode_shares_replaced_data_between_studies(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path)
+
+    exported = _export_studies(
+        mocker,
+        processor,
+        tmp_path / "output",
+        [
+            _make_discovered(patient_id="PAT1", study_uid="1.2.1", series_uid="1.2.1.1"),
+            _make_discovered(patient_id="PAT1", study_uid="1.2.2", series_uid="1.2.2.1"),
+        ],
+    )
+
+    for keyword in _REPLACED_PATIENT_DATA:
+        assert exported["1.2.1.1"][keyword].value == exported["1.2.2.1"][keyword].value, keyword
+
+
+def test_process_names_nifti_folder_after_pseudonymized_series_uid(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path, convert_to_nifti=True)
+    converted: list[tuple[str, Path]] = []
+
+    def fake_convert(volume: MassTransferVolume, dicom_dir: Path, output_path: Path) -> list[Path]:
+        [dicom_file] = dicom_dir.glob("*.dcm")
+        converted.append((str(read_dataset(dicom_file).SeriesInstanceUID), output_path))
+        return []
+
+    mocker.patch.object(processor, "_convert_series", side_effect=fake_convert)
+
+    original_uid, _ = _process_series_without_number(mocker, processor)
+
+    [(pseudonymized_uid, output_path)] = converted
+    assert original_uid not in str(output_path)
+    assert output_path.name == f"Axial_{pseudonymized_uid}"
+
+
+@pytest.mark.parametrize("destination", ["nifti", "folder", "server"])
+def test_process_keeps_private_elements_only_for_nifti_conversion(
+    mocker: MockerFixture, tmp_path: Path, destination: str
+):
+    datasets: list[Dataset] = []
+
+    def read_datasets(dicom_dir: Path) -> None:
+        datasets.extend(read_dataset(path) for path in dicom_dir.rglob("*.dcm"))
+
+    if destination == "server":
+        processor, dest_operator = _make_process_env_server_dest(mocker)
+        dest_operator.upload_images.side_effect = read_datasets
+        # Conversion is not possible for a server
+        processor.mass_task.job.convert_to_nifti = True
+    else:
+        processor = _make_process_env(mocker, tmp_path, convert_to_nifti=destination == "nifti")
+
+    def fake_convert(volume: MassTransferVolume, dicom_dir: Path, output_path: Path) -> list[Path]:
+        read_datasets(dicom_dir)
+        return []
+
+    mocker.patch.object(processor, "_convert_series", side_effect=fake_convert)
+
+    sample_files = (Path(settings.BASE_PATH) / "samples" / "dicoms").rglob("*.dcm")
+    sample_ds = next(ds for ds in map(read_dataset, sample_files) if ds.Modality == "MR")
+    csa_header = (0x0029, 0x1020)
+    assert csa_header in sample_ds
+
+    mocker.patch.object(
+        processor,
+        "_discover_series",
+        return_value=[_make_discovered(series_uid=str(sample_ds.SeriesInstanceUID))],
+    )
+    source_operator = mocker.MagicMock()
+    source_operator.fetch_series.side_effect = lambda *, callback, **kwargs: callback(sample_ds)
+    operators = [dest_operator, source_operator] if destination == "server" else [source_operator]
+    mocker.patch("adit.mass_transfer.processors.DicomOperator", side_effect=operators)
+    processor.mass_task.job.trial_protocol_id = ""
+    processor.mass_task.job.trial_protocol_name = ""
+
+    processor.process()
+
+    if destination == "folder":
+        read_datasets(tmp_path / "output")
+    [ds] = datasets
+    assert (csa_header in ds) is (destination == "nifti")
+    assert not list((tmp_path / "output").rglob("*.dcm")) or destination == "folder"
+
+
+def test_process_names_folder_after_original_series_uid_without_pseudonymization(
+    mocker: MockerFixture, tmp_path: Path
+):
+    processor = _make_process_env(mocker, tmp_path, pseudonymize=False, pseudonym_salt="")
+
+    original_uid, result = _process_series_without_number(mocker, processor)
+
+    assert result["status"] == MassTransferTask.Status.SUCCESS
+    [file_path] = (tmp_path / "output").rglob("*.dcm")
+    assert file_path.parent.name == f"Axial_{original_uid}"
+
+
 # ---------------------------------------------------------------------------
-# final-attempt-continue tests (see
-# docs/.../mass-transfer-final-attempt-continue-design.md)
+# Final attempt: a failing series is skipped, the partition continues
 # ---------------------------------------------------------------------------
 
 
